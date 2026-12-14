@@ -1,0 +1,552 @@
+-- [[ CONNECT THE WORD PRO HELPER V5.3 - 500K+ DICT, LIVE SCAN, BUCKETS & BINARY SEARCH ]] --
+
+local CoreGui = game:GetService("CoreGui")
+local Players = game:GetService("Players")
+local LP = Players.LocalPlayer
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+
+math.randomseed(os.time())
+
+-- Tema UI
+local THEME = {
+    Background = Color3.fromRGB(25, 25, 30),
+    ItemBG = Color3.fromRGB(35, 35, 42),
+    Accent = Color3.fromRGB(0, 200, 255),
+    Text = Color3.fromRGB(245, 245, 245),
+    SubText = Color3.fromRGB(160, 160, 170),
+    Success = Color3.fromRGB(80, 255, 120)
+}
+
+local function Tween(obj, props, time)
+    TweenService:Create(obj, TweenInfo.new(time or 0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
+end
+
+-- ==========================================
+-- 1. MEMUAT KAMUS 500K+ & BUCKETING
+-- ==========================================
+local Words = {}
+local Buckets = {}
+local isDictLoaded = false
+local dictUrl = "https://raw.githubusercontent.com/BjarBjireds/Simple-Script-Roblox/refs/heads/main/500k%2B%20dict.txt"
+
+-- ==========================================
+-- 2. GUI SETUP & LANDSCAPE MODE
+-- ==========================================
+local uiParent
+pcall(function()
+    uiParent = (gethui and gethui()) or CoreGui
+end)
+if not uiParent then
+    uiParent = LP:WaitForChild("PlayerGui")
+end
+
+local GuiName = "IbanConnectWordHelperV5_3"
+if uiParent:FindFirstChild(GuiName) then uiParent[GuiName]:Destroy() end
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = GuiName
+ScreenGui.ResetOnSpawn = false
+ScreenGui.Parent = uiParent
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 300, 0, 420)
+MainFrame.Position = UDim2.new(0.05, 0, 0.2, 0)
+MainFrame.BackgroundColor3 = THEME.Background
+MainFrame.BorderSizePixel = 0
+MainFrame.Active = true
+MainFrame.ClipsDescendants = false
+MainFrame.Parent = ScreenGui
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 10)
+local MainStroke = Instance.new("UIStroke", MainFrame)
+MainStroke.Color = THEME.Accent
+MainStroke.Transparency = 0.5
+MainStroke.Thickness = 2
+
+local function EnableDragging(frame)
+    local dragging, dragStart, startPos
+    frame.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+    frame.InputChanged:Connect(function(input)
+        if (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) and dragging then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+end
+EnableDragging(MainFrame)
+
+local HeaderMask = Instance.new("Frame", MainFrame)
+HeaderMask.Size = UDim2.new(1, 0, 1, 0)
+HeaderMask.BackgroundTransparency = 1
+HeaderMask.ClipsDescendants = true
+
+local Header = Instance.new("Frame", HeaderMask)
+Header.Size = UDim2.new(1, 0, 0, 45)
+Header.BackgroundColor3 = THEME.ItemBG
+Header.BorderSizePixel = 0
+Instance.new("UICorner", Header).CornerRadius = UDim.new(0, 10)
+local HeaderFix = Instance.new("Frame", Header)
+HeaderFix.Size = UDim2.new(1, 0, 0, 10)
+HeaderFix.Position = UDim2.new(0, 0, 1, -10)
+HeaderFix.BackgroundColor3 = THEME.ItemBG
+HeaderFix.BorderSizePixel = 0
+
+local Title = Instance.new("TextLabel", Header)
+Title.Text = "ConnectWord<font color=\"rgb(0,200,255)\">Helper</font> V5.3"
+Title.RichText = true
+Title.Font = Enum.Font.GothamBold
+Title.TextSize = 13
+Title.TextColor3 = THEME.Text
+Title.Size = UDim2.new(1, -110, 1, 0)
+Title.Position = UDim2.new(0, 15, 0, 0)
+Title.BackgroundTransparency = 1
+Title.TextXAlignment = Enum.TextXAlignment.Left
+
+local LandscapeBtn = Instance.new("TextButton", Header)
+LandscapeBtn.Text = "↔"
+LandscapeBtn.Font = Enum.Font.GothamBold
+LandscapeBtn.TextSize = 20
+LandscapeBtn.TextColor3 = THEME.SubText
+LandscapeBtn.Size = UDim2.new(0, 35, 1, 0)
+LandscapeBtn.Position = UDim2.new(1, -115, 0, 0)
+LandscapeBtn.BackgroundTransparency = 1
+
+local MinBtn = Instance.new("TextButton", Header)
+MinBtn.Text = "-"
+MinBtn.Font = Enum.Font.GothamBold
+MinBtn.TextSize = 24
+MinBtn.TextColor3 = THEME.SubText
+MinBtn.Size = UDim2.new(0, 35, 1, 0)
+MinBtn.Position = UDim2.new(1, -80, 0, 0)
+MinBtn.BackgroundTransparency = 1
+
+local CloseBtn = Instance.new("TextButton", Header)
+CloseBtn.Text = "X"
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 16
+CloseBtn.TextColor3 = Color3.fromRGB(255, 80, 80)
+CloseBtn.Size = UDim2.new(0, 35, 1, 0)
+CloseBtn.Position = UDim2.new(1, -40, 0, 0)
+CloseBtn.BackgroundTransparency = 1
+CloseBtn.MouseButton1Click:Connect(function() ScreenGui:Destroy() end)
+
+-- ==========================================
+-- 3. KONTROL & SCROLL LIST
+-- ==========================================
+local ControlsFrame = Instance.new("Frame", HeaderMask)
+ControlsFrame.Size = UDim2.new(1, -20, 0, 32)
+ControlsFrame.Position = UDim2.new(0, 10, 0, 55)
+ControlsFrame.BackgroundTransparency = 1
+
+local EndBox = Instance.new("TextBox", ControlsFrame)
+EndBox.Size = UDim2.new(0.48, 0, 1, 0)
+EndBox.Position = UDim2.new(0.52, 0, 0, 0)
+EndBox.BackgroundColor3 = THEME.Background
+EndBox.Text = ""
+EndBox.PlaceholderText = "Akhiran (cth: LY, ING)"
+EndBox.PlaceholderColor3 = THEME.SubText
+EndBox.TextColor3 = THEME.Text
+EndBox.Font = Enum.Font.Gotham
+EndBox.TextSize = 12
+Instance.new("UICorner", EndBox).CornerRadius = UDim.new(0, 6)
+Instance.new("UIStroke", EndBox).Color = THEME.ItemBG
+
+local DropdownBtn = Instance.new("TextButton", ControlsFrame)
+DropdownBtn.Size = UDim2.new(0.48, 0, 1, 0)
+DropdownBtn.BackgroundColor3 = THEME.Background
+DropdownBtn.Text = "Sort: Random ▼"
+DropdownBtn.TextColor3 = THEME.Accent
+DropdownBtn.Font = Enum.Font.GothamBold
+DropdownBtn.TextSize = 12
+Instance.new("UICorner", DropdownBtn).CornerRadius = UDim.new(0, 6)
+Instance.new("UIStroke", DropdownBtn).Color = THEME.ItemBG
+
+local DropdownMenu = Instance.new("Frame", MainFrame)
+DropdownMenu.Size = UDim2.new(0.48, -10, 0, 100)
+DropdownMenu.Position = UDim2.new(0, 10, 0, 90)
+DropdownMenu.BackgroundColor3 = THEME.ItemBG
+DropdownMenu.ZIndex = 50
+DropdownMenu.Visible = false
+Instance.new("UICorner", DropdownMenu).CornerRadius = UDim.new(0, 6)
+Instance.new("UIStroke", DropdownMenu).Color = THEME.Accent
+
+local DropdownLayout = Instance.new("UIListLayout", DropdownMenu)
+DropdownLayout.Padding = UDim.new(0, 2)
+DropdownLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+
+local SortMode = "Random"
+local SuffixFilter = ""
+local sortOptions = {"Longest", "Shortest", "Random"}
+
+local StatusText = Instance.new("TextLabel", HeaderMask)
+StatusText.Text = "Memuat Kamus 500k+..."
+StatusText.Font = Enum.Font.GothamBold
+StatusText.TextSize = 12
+StatusText.TextColor3 = THEME.SubText
+StatusText.Size = UDim2.new(1, -20, 0, 20)
+StatusText.Position = UDim2.new(0, 10, 0, 95)
+StatusText.BackgroundTransparency = 1
+StatusText.TextXAlignment = Enum.TextXAlignment.Left
+
+local ScrollList = Instance.new("ScrollingFrame", HeaderMask)
+ScrollList.Size = UDim2.new(1, -10, 1, -130)
+ScrollList.Position = UDim2.new(0, 5, 0, 120)
+ScrollList.BackgroundTransparency = 1
+ScrollList.ScrollBarThickness = 4
+ScrollList.ScrollBarImageColor3 = THEME.Accent
+
+local UIGridLayout = Instance.new("UIGridLayout", ScrollList)
+UIGridLayout.CellPadding = UDim2.new(0, 4, 0, 4)
+UIGridLayout.CellSize = UDim2.new(1, -6, 0, 32)
+UIGridLayout.SortOrder = Enum.SortOrder.LayoutOrder
+UIGridLayout.FillDirection = Enum.FillDirection.Horizontal
+
+-- Load Kamus 500k+ di Background (Anti-Lag Parsing)
+task.spawn(function()
+    local success, response = pcall(function() return game:HttpGet(dictUrl) end)
+    if success and response then
+        local seen = {}
+        local lineCount = 0
+        for word in response:gmatch("[^\r\n]+") do
+            lineCount = lineCount + 1
+            local clean = word:gsub("[%s%c]+", ""):lower()
+            if #clean > 0 and not seen[clean] then
+                seen[clean] = true
+                table.insert(Words, clean)
+            end
+            if lineCount % 50000 == 0 then
+                StatusText.Text = "Memproses kamus (" .. #Words .. " kata)..."
+                task.wait()
+            end
+        end
+
+        table.sort(Words)
+
+        for idx, w in ipairs(Words) do
+            local c = w:sub(1, 1) or "#"
+            if c == "" then c = "#" end
+            Buckets[c] = Buckets[c] or {}
+            table.insert(Buckets[c], w)
+            if idx % 100000 == 0 then task.wait() end
+        end
+
+        isDictLoaded = true
+        StatusText.Text = "Kamus Siap (" .. #Words .. " Kata) | Menunggu Giliran..."
+        StatusText.TextColor3 = THEME.Success
+    else
+        StatusText.Text = "Gagal memuat kamus!"
+        StatusText.TextColor3 = Color3.fromRGB(255, 80, 80)
+    end
+end)
+
+-- ==========================================
+-- 4. LOGIKA LANDSCAPE & MINIMIZE
+-- ==========================================
+local isLandscape = false
+local isMinimized = false
+
+LandscapeBtn.MouseButton1Click:Connect(function()
+    isLandscape = not isLandscape
+    isMinimized = false
+    MinBtn.Text = "-"
+    MainFrame.ClipsDescendants = false
+
+    if isLandscape then
+        Tween(MainFrame, {Size = UDim2.new(0, 700, 0, 215)})
+        Title.Text = "CW<font color=\"rgb(0,200,255)\">Helper</font> V5.3"
+        LandscapeBtn.Text = "↕"
+        UIGridLayout.CellSize = UDim2.new(0, 180, 0, 28)
+        UIGridLayout.FillDirection = Enum.FillDirection.Vertical
+    else
+        Tween(MainFrame, {Size = UDim2.new(0, 300, 0, 420)})
+        Title.Text = "ConnectWord<font color=\"rgb(0,200,255)\">Helper</font> V5.3"
+        LandscapeBtn.Text = "↔"
+        UIGridLayout.CellSize = UDim2.new(1, -6, 0, 32)
+        UIGridLayout.FillDirection = Enum.FillDirection.Horizontal
+    end
+    task.spawn(function() task.wait(0.2); if _G.ForceUpdateList then _G.ForceUpdateList() end end)
+end)
+
+MinBtn.MouseButton1Click:Connect(function()
+    isMinimized = not isMinimized
+    if isMinimized then
+        Tween(MainFrame, {Size = UDim2.new(0, 300, 0, 45)})
+        MainFrame.ClipsDescendants = true
+        DropdownMenu.Visible = false
+        MinBtn.Text = "+"
+        Title.Text = "ConnectWord<font color=\"rgb(0,200,255)\">Helper</font>"
+    else
+        local targetX = isLandscape and 700 or 300
+        local targetY = isLandscape and 215 or 420
+        Tween(MainFrame, {Size = UDim2.new(0, targetX, 0, targetY)})
+        MainFrame.ClipsDescendants = false
+        MinBtn.Text = "-"
+        Title.Text = isLandscape and "CW<font color=\"rgb(0,200,255)\">Helper</font> V5.3" or "ConnectWord<font color=\"rgb(0,200,255)\">Helper</font> V5.3"
+    end
+end)
+
+-- ==========================================
+-- 5. BINARY SEARCH & LIVE SCAN TYPEDLETTERS
+-- ==========================================
+local function BinarySearchStart(list, prefix)
+    local left = 1
+    local right = #list
+    local result = -1
+    local pLen = #prefix
+
+    while left <= right do
+        local mid = math.floor((left + right) / 2)
+        local word = list[mid]
+        local sub = word:sub(1, pLen)
+
+        if sub == prefix then
+            result = mid
+            right = mid - 1
+        elseif sub < prefix then
+            left = mid + 1
+        else
+            right = mid - 1
+        end
+    end
+    return result
+end
+
+local function IsHierarchyVisible(obj)
+    local curr = obj
+    while curr and curr ~= LP do
+        if curr:IsA("LayerCollector") then
+            if not curr.Enabled then return false end
+        elseif curr:IsA("GuiObject") then
+            if not curr.Visible then return false end
+        end
+        curr = curr.Parent
+    end
+    return true
+end
+
+local function ReadTypedLetters()
+    local gui = LP:FindFirstChild("PlayerGui")
+    if not gui then return "" end
+
+    local typedLetters = gui:FindFirstChild("TypedLetters") or gui:FindFirstChild("TypedLetters", true)
+    if not typedLetters or not IsHierarchyVisible(typedLetters) then
+        return ""
+    end
+
+    local slots = {}
+    for _, child in ipairs(typedLetters:GetChildren()) do
+        local idxStr = child.Name:match("^Letter(%d+)$")
+        if idxStr then
+            if child:IsA("GuiObject") and not child.Visible then
+                continue
+            end
+            local tile = child:FindFirstChild("Tile")
+            if tile and tile:IsA("GuiObject") and not tile.Visible then
+                continue
+            end
+            local letterLbl = (tile and tile:FindFirstChild("Letter")) or child:FindFirstChild("Letter")
+            if letterLbl and letterLbl:IsA("TextLabel") and letterLbl.Visible then
+                local txt = letterLbl.Text:gsub("<[^>]+>", ""):gsub("[%s%c]+", "")
+                if txt ~= "" then
+                    table.insert(slots, {
+                        idx = tonumber(idxStr),
+                        order = child:IsA("GuiObject") and child.LayoutOrder or 0,
+                        x = child:IsA("GuiObject") and child.AbsolutePosition.X or 0,
+                        text = txt
+                    })
+                end
+            end
+        end
+    end
+
+    table.sort(slots, function(a, b)
+        if a.idx ~= b.idx then
+            return a.idx < b.idx
+        end
+        if a.order ~= b.order then
+            return a.order < b.order
+        end
+        return a.x < b.x
+    end)
+
+    local combined = ""
+    for _, s in ipairs(slots) do
+        combined = combined .. s.text
+    end
+    return string.lower(combined)
+end
+
+-- ==========================================
+-- 6. MESIN PENCARI OPTIMAL (BUCKETS + BINARY)
+-- ==========================================
+local lastTyped = "---"
+local searchId = 0
+
+local function UpdateListDisplay()
+    for _, child in pairs(ScrollList:GetChildren()) do
+        if child:IsA("TextButton") then child:Destroy() end
+    end
+
+    if lastTyped == "" or lastTyped == "---" then
+        StatusText.Text = "Menunggu Giliran..."
+        StatusText.TextColor3 = THEME.SubText
+        ScrollList.CanvasSize = UDim2.new(0, 0, 0, 0)
+        return
+    end
+
+    StatusText.Text = "Ketikan: " .. string.upper(lastTyped) .. " | Mencari..."
+    StatusText.TextColor3 = THEME.Accent
+
+    searchId = searchId + 1
+    local currentSearchId = searchId
+    local currentQuery = lastTyped
+
+    task.spawn(function()
+        local matches = {}
+        local exactFound = false
+        local suffixLen = #SuffixFilter
+        local firstChar = currentQuery:sub(1, 1)
+
+        local targetList = (firstChar ~= "" and Buckets[firstChar]) or Words
+
+        if currentQuery ~= "" and targetList then
+            local startIndex = BinarySearchStart(targetList, currentQuery)
+
+            if startIndex ~= -1 then
+                for i = startIndex, #targetList do
+                    if searchId ~= currentSearchId then return end
+
+                    local w = targetList[i]
+                    if w:sub(1, #currentQuery) ~= currentQuery then
+                        break
+                    end
+
+                    if SuffixFilter == "" or (#w >= suffixLen and w:sub(-suffixLen) == SuffixFilter) then
+                        if w == currentQuery then
+                            exactFound = true
+                        else
+                            table.insert(matches, w)
+                        end
+                        if #matches >= 2000 then break end
+                    end
+                end
+            end
+        end
+
+        if searchId ~= currentSearchId then return end
+
+        if SortMode == "Longest" then
+            table.sort(matches, function(a, b) return #a > #b end)
+        elseif SortMode == "Shortest" then
+            table.sort(matches, function(a, b) return #a < #b end)
+        elseif SortMode == "Random" then
+            for i = #matches, 2, -1 do
+                local j = math.random(i)
+                matches[i], matches[j] = matches[j], matches[i]
+            end
+        end
+
+        if exactFound then
+            table.insert(matches, 1, currentQuery)
+        end
+
+        StatusText.Text = "Ketikan: " .. string.upper(currentQuery) .. " | Ditemukan: " .. #matches
+        StatusText.TextColor3 = THEME.Success
+
+        local renderCount = math.min(isLandscape and 60 or 50, #matches)
+        for i = 1, renderCount do
+            if searchId ~= currentSearchId then return end
+
+            local match = matches[i]
+            local isExact = (match == currentQuery)
+            local btn = Instance.new("TextButton", ScrollList)
+            btn.BackgroundColor3 = isExact and Color3.fromRGB(35, 75, 55) or THEME.ItemBG
+            btn.Text = isExact and ("✓ " .. match) or ("  " .. match)
+            btn.TextColor3 = isExact and THEME.Success or THEME.Text
+            btn.Font = isExact and Enum.Font.GothamBold or Enum.Font.GothamMedium
+            btn.TextSize = 13
+            btn.TextXAlignment = isLandscape and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left
+            Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+            local baseColor = btn.BackgroundColor3
+            local baseTextColor = btn.TextColor3
+
+            btn.MouseEnter:Connect(function() Tween(btn, {BackgroundColor3 = Color3.fromRGB(45, 45, 55)}) end)
+            btn.MouseLeave:Connect(function() Tween(btn, {BackgroundColor3 = baseColor}) end)
+
+            btn.MouseButton1Click:Connect(function()
+                if setclipboard then setclipboard(match) end
+                local oldText = btn.Text
+                btn.Text = " [Copied] "
+                Tween(btn, {BackgroundColor3 = THEME.Success})
+                btn.TextColor3 = THEME.Background
+                task.delay(0.5, function()
+                    if btn and btn.Parent then
+                        Tween(btn, {BackgroundColor3 = baseColor})
+                        btn.TextColor3 = baseTextColor
+                        btn.Text = oldText
+                    end
+                end)
+            end)
+
+            if i % 25 == 0 then task.wait() end
+        end
+
+        if isLandscape then
+            local totalColumns = math.ceil(renderCount / 2)
+            local totalWidth = totalColumns * 184
+            ScrollList.CanvasSize = UDim2.new(0, totalWidth, 0, 0)
+        else
+            ScrollList.CanvasSize = UDim2.new(0, 0, 0, renderCount * 36)
+        end
+    end)
+end
+_G.ForceUpdateList = UpdateListDisplay
+
+EndBox:GetPropertyChangedSignal("Text"):Connect(function()
+    SuffixFilter = string.lower(EndBox.Text:gsub("[%s%c]+", ""))
+    UpdateListDisplay()
+end)
+
+for _, mode in ipairs(sortOptions) do
+    local optBtn = Instance.new("TextButton", DropdownMenu)
+    optBtn.Size = UDim2.new(1, 0, 0, 30)
+    optBtn.BackgroundTransparency = 1
+    optBtn.Text = mode
+    optBtn.TextColor3 = THEME.Text
+    optBtn.Font = Enum.Font.GothamMedium
+    optBtn.TextSize = 12
+    optBtn.ZIndex = 51
+
+    optBtn.MouseButton1Click:Connect(function()
+        SortMode = mode
+        DropdownBtn.Text = "Sort: " .. mode .. " ▼"
+        DropdownMenu.Visible = false
+        UpdateListDisplay()
+    end)
+end
+
+DropdownBtn.MouseButton1Click:Connect(function()
+    DropdownMenu.Visible = not DropdownMenu.Visible
+end)
+
+RunService.RenderStepped:Connect(function()
+    if not isDictLoaded then return end
+
+    local currentTyped = ReadTypedLetters()
+    if currentTyped ~= lastTyped then
+        lastTyped = currentTyped
+        UpdateListDisplay()
+    end
+end)
