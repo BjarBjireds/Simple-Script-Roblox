@@ -1,8 +1,10 @@
--- [[ CATCH SEAFOOD SIM - SEAFOODRADAR V2 (PAGE 1: RADAR | PAGE 2: UNIVERSAL) ]] --
--- Dibuat khusus tanpa Noclip & tanpa Player ESP dari Gemini Universal Hub.
+-- [[ CATCH SEAFOOD SIM - SEAFOODRADAR V3 (REAL RARITY + MUTATION + UNIVERSAL) ]] --
+-- Page 1: Radar berbasis FishIndexCatalog, CaptureConfig, WaterFishMutations + fallback FishIndex GUI
+-- Page 2: Speed, Fly 3D, AirWalk, TP Tool, Waypoints (tanpa Noclip & tanpa Player ESP)
 
 local Players = game:GetService("Players")
 local CoreGui = game:GetService("CoreGui")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local LP = Players.LocalPlayer
@@ -14,7 +16,7 @@ if env.CSSRadarKill then
 end
 
 -- ==========================================
--- 1. KONFIGURASI & TEMA
+-- 1. KONFIGURASI, TEMA, & TABEL RARITY/MUTASI
 -- ==========================================
 local C = {
     BG       = Color3.fromRGB(20, 22, 28),
@@ -23,20 +25,67 @@ local C = {
     Item     = Color3.fromRGB(34, 38, 48),
     Hover    = Color3.fromRGB(48, 54, 68),
     OnBG     = Color3.fromRGB(28, 66, 46),
+    MutOnBG  = Color3.fromRGB(72, 42, 92),
     BlueBG   = Color3.fromRGB(22, 72, 128),
     Acc      = Color3.fromRGB(0, 200, 255),
     Txt      = Color3.fromRGB(240, 244, 250),
     Sub      = Color3.fromRGB(160, 168, 182),
     Ok       = Color3.fromRGB(80, 255, 130),
     Warn     = Color3.fromRGB(255, 205, 85),
-    Bad      = Color3.fromRGB(255, 95, 95),
-    Myth     = Color3.fromRGB(255, 115, 155)
+    Bad      = Color3.fromRGB(255, 95, 95)
 }
 
-local WIN_W = 250
-local WIN_H = 360
+-- Warna & urutan tier resmi game (ditambah tier jaga-jaga bila game update)
+local RARITY_META = {
+    unknown      = { rank = 0, label = "UNKNOWN",      short = "UNK", color = Color3.fromRGB(145, 152, 165) },
+    common       = { rank = 1, label = "COMMON",       short = "COM", color = Color3.fromRGB(210, 218, 228) },
+    uncommon     = { rank = 2, label = "UNCOMMON",     short = "UNC", color = Color3.fromRGB(85, 235, 125) },
+    rare         = { rank = 3, label = "RARE",         short = "RAR", color = Color3.fromRGB(70, 175, 255) },
+    epic         = { rank = 4, label = "EPIC",         short = "EPC", color = Color3.fromRGB(190, 105, 255) },
+    legendary    = { rank = 5, label = "LEGENDARY",    short = "LEG", color = Color3.fromRGB(255, 202, 52) },
+    mythic       = { rank = 6, label = "MYTHIC",       short = "MYT", color = Color3.fromRGB(255, 82, 82) },
+    secret       = { rank = 7, label = "SECRET",       short = "SEC", color = Color3.fromRGB(255, 78, 175) },
+    exotic       = { rank = 8, label = "EXOTIC",       short = "EXO", color = Color3.fromRGB(255, 140, 60) },
+    divine       = { rank = 9, label = "DIVINE",       short = "DIV", color = Color3.fromRGB(140, 250, 255) },
+    cosmic       = { rank = 10, label = "COSMIC",      short = "CSM", color = Color3.fromRGB(165, 130, 255) },
+    transcendent = { rank = 11, label = "TRANSCENDENT", short = "TRN", color = Color3.fromRGB(255, 240, 170) }
+}
+
+local RARITY_ALIASES = {
+    legend = "legendary",
+    mythical = "mythic"
+}
+
+local TIER_FILTERS = {
+    { label = "All",        minRank = 0 },
+    { label = "Uncommon+",  minRank = 2 },
+    { label = "Rare+",      minRank = 3 },
+    { label = "Epic+",      minRank = 4 },
+    { label = "Legendary+", minRank = 5 },
+    { label = "Mythic+",    minRank = 6 },
+    { label = "Secret+",    minRank = 7 }
+}
+
+-- Fallback bawaan dari hasil scan WaterFishMutations
+local DEFAULT_MUTATIONS = {
+    order = { "Normal", "Pearl", "Golden", "Abyssal", "Prismatic", "Celestial" },
+    byLower = {
+        normal    = { id = "Normal",    name = "Normal",    rank = 1, mult = 1,   color = Color3.fromRGB(198, 240, 229), isMut = false },
+        pearl     = { id = "Pearl",     name = "Pearl",     rank = 2, mult = 1.5, color = Color3.fromRGB(185, 231, 251), isMut = true  },
+        golden    = { id = "Golden",    name = "Golden",    rank = 3, mult = 2,   color = Color3.fromRGB(255, 199, 66),  isMut = true  },
+        abyssal   = { id = "Abyssal",   name = "Abyssal",   rank = 4, mult = 3,   color = Color3.fromRGB(184, 107, 251), isMut = true  },
+        prismatic = { id = "Prismatic", name = "Prismatic", rank = 5, mult = 5,   color = Color3.fromRGB(255, 128, 226), isMut = true  },
+        celestial = { id = "Celestial", name = "Celestial", rank = 6, mult = 8,   color = Color3.fromRGB(196, 232, 255), isMut = true  }
+    }
+}
+
+-- Ukuran adaptif biar nyaman di HP landscape (seperti layar 360px+)
+local camInit = workspace.CurrentCamera
+local vpY = camInit and camInit.ViewportSize.Y or 390
+local WIN_W = 280
+local WIN_H = math.floor(math.clamp(vpY - 56, 304, 368))
 local HDR_H = 32
-local TAB_H = 28
+local TAB_H = 26
 
 local MAX_BB = 60
 local MAX_HL = 25
@@ -47,20 +96,32 @@ local DEFAULT_FLY_VAL = 50
 local TP_TOOL_NAME = "TP Tool"
 
 -- ==========================================
--- 2. STATE GLOBAL
+-- 2. STATE GLOBAL & DATABASE
 -- ==========================================
 local alive = true
 local activeTab = 1
 local isMin = false
 
+-- Database ikan & mutasi
+local FishDB = {}       -- exact id -> { id, name, rarityKey, zone, value }
+local FishDBNorm = {}   -- lower alnum -> entry
+local dbCount = 0
+local dbSource = "memuat..."
+local dbReady = false
+local guiFallbackLast = 0
+local MutDB = DEFAULT_MUTATIONS.byLower
+local mutUnknownRank = 7
+
 -- State Page 1 (Radar)
 local radarOn = false
 local baseCFrame = nil
-local groupsByName = {}
+local minTierIdx = 1
+local mutOnly = false
+local dropOpen = false
+local groupsByKey = {}
 local clickIdx = {}
 local rowPool = {}
-local rowName = {}
-local rowDist = {}
+local rowKey = {}
 
 -- State Page 2 (Universal)
 local speedEnabled = false
@@ -84,20 +145,14 @@ local tpToolObj = nil
 -- 3. HELPER UMUM
 -- ==========================================
 local function SafeGuiParent()
-    local ok, g = pcall(function()
-        return gethui and gethui()
-    end)
+    local ok, g = pcall(function() return gethui and gethui() end)
     if ok and g then return g end
-    local ok2 = pcall(function()
-        return CoreGui.Name
-    end)
+    local ok2 = pcall(function() return CoreGui.Name end)
     return ok2 and CoreGui or LP:WaitForChild("PlayerGui")
 end
 
 local function SafeEspParent()
-    local ok = pcall(function()
-        return CoreGui.Name
-    end)
+    local ok = pcall(function() return CoreGui.Name end)
     return ok and CoreGui or LP:WaitForChild("PlayerGui")
 end
 
@@ -124,14 +179,14 @@ local function Stroke(par, col, thick, trans)
     })
 end
 
-local function MakeBtn(par, txt, size, pos, col, bgCol)
+local function MakeBtn(par, txt, size, pos, col, bgCol, textSize)
     local b = Mk("TextButton", par, {
         Size = size,
         Position = pos,
         BackgroundColor3 = bgCol or C.Item,
         BorderSizePixel = 0,
         Font = Enum.Font.GothamBold,
-        TextSize = 11,
+        TextSize = textSize or 11,
         TextColor3 = col or C.Txt,
         Text = txt,
         AutoButtonColor = false
@@ -140,9 +195,9 @@ local function MakeBtn(par, txt, size, pos, col, bgCol)
     return b
 end
 
-local function StyleToggle(btn, isOn, onText, offText, onCol)
+local function StyleToggle(btn, isOn, onText, offText, onCol, onBG)
     btn.Text = isOn and onText or offText
-    btn.BackgroundColor3 = isOn and C.OnBG or C.Item
+    btn.BackgroundColor3 = isOn and (onBG or C.OnBG) or C.Item
     btn.TextColor3 = isOn and (onCol or C.Ok) or C.Sub
 end
 
@@ -153,6 +208,98 @@ local function ParseNumber(text, fallback)
         return math.clamp(n, 1, 1000)
     end
     return fallback
+end
+
+local function Trim(s)
+    return (tostring(s or ""):gsub("^%s*(.-)%s*$", "%1"))
+end
+
+local function NormKey(s)
+    return tostring(s or ""):lower():gsub("[^%w]", "")
+end
+
+local function PrettyName(raw)
+    local s = tostring(raw or ""):gsub("[%s_]+", " ")
+    s = s:gsub("(%l)(%u)", "%1 %2")
+    s = s:gsub("(%u)(%u%l)", "%1 %2")
+    return Trim(s)
+end
+
+local function CleanCreatureId(raw)
+    local n = Trim(raw)
+    n = n:gsub("[%s_]+#?%d+$", "")
+    return (n ~= "") and n or "Unknown"
+end
+
+local function NormalizeRarityKey(raw)
+    local k = Trim(raw):lower():gsub("[^%a]", "")
+    if k == "" then return "unknown" end
+    k = RARITY_ALIASES[k] or k
+    if RARITY_META[k] then return k end
+    -- Coba cocokkan awalan jika ada tambahan kata (mis: "legendarytier")
+    for name, _ in pairs(RARITY_META) do
+        if name ~= "unknown" and k:find(name, 1, true) then
+            return name
+        end
+    end
+    return "unknown"
+end
+
+local function GetRarityMeta(rarityKey)
+    return RARITY_META[rarityKey] or RARITY_META.unknown
+end
+
+local function GetMutationMeta(rawMut, rawMult)
+    local clean = Trim(rawMut)
+    if clean == "" then
+        return MutDB.normal or DEFAULT_MUTATIONS.byLower.normal
+    end
+    local low = clean:lower()
+    local info = MutDB[low]
+    if info then
+        if rawMult and type(rawMult) == "number" and rawMult > 0 and rawMult ~= info.mult then
+            return {
+                id = info.id,
+                name = info.name,
+                rank = info.rank,
+                mult = rawMult,
+                color = info.color,
+                isMut = info.isMut
+            }
+        end
+        return info
+    end
+    -- Jika game menambahkan mutasi baru yang belum terdaftar
+    return {
+        id = clean,
+        name = PrettyName(clean),
+        rank = mutUnknownRank,
+        mult = (type(rawMult) == "number" and rawMult > 0) and rawMult or 1,
+        color = Color3.fromRGB(255, 165, 255),
+        isMut = (low ~= "normal")
+    }
+end
+
+local function FormatMult(m)
+    if not m or m == 1 then return "" end
+    if m == math.floor(m) then
+        return tostring(m) .. "x"
+    end
+    return string.format("%.1fx", m)
+end
+
+local function FormatCash(v)
+    if type(v) ~= "number" or v <= 0 then return nil end
+    if v >= 1e6 then
+        return string.format("$%.1fM", v / 1e6)
+    elseif v >= 1e4 then
+        return string.format("$%.1fK", v / 1e3)
+    end
+    return "$" .. tostring(math.floor(v + 0.5))
+end
+
+local function FormatShortPos(vec)
+    return string.format("(%d, %d, %d)", math.floor(vec.X + 0.5), math.floor(vec.Y + 0.5), math.floor(vec.Z + 0.5))
 end
 
 local function GetCharParts()
@@ -173,30 +320,12 @@ local function TeleportTo(cf)
     if not hrp then return false end
     hrp.AssemblyLinearVelocity = Vector3.zero
     hrp.AssemblyAngularVelocity = Vector3.zero
-    -- Sinkronkan ketinggian AirWalk saat TP agar tidak terhalang lantai udara lama
     if airWalkEnabled and airPart and airPart.Parent then
         airY = cf.Position.Y - 3.5
         airPart.CFrame = CFrame.new(cf.Position.X, airY, cf.Position.Z)
     end
     hrp.CFrame = cf
     return true
-end
-
-local function FormatShortPos(vec)
-    return string.format("(%d, %d, %d)", math.floor(vec.X + 0.5), math.floor(vec.Y + 0.5), math.floor(vec.Z + 0.5))
-end
-
-local function CleanCreatureName(raw)
-    local n = tostring(raw or ""):gsub("^%s+", ""):gsub("%s+$", "")
-    n = n:gsub("[%s_]+#?%d+$", "")
-    return (n ~= "") and n or "Unknown"
-end
-
-local function RarityColor(cnt)
-    if cnt <= 2 then return C.Myth end
-    if cnt <= 5 then return C.Warn end
-    if cnt <= 10 then return C.Acc end
-    return C.Txt
 end
 
 local function GetCreaturesFolder()
@@ -207,9 +336,7 @@ local function GetObjPos(obj)
     if not (obj and obj.Parent) then return nil end
     if obj:IsA("BasePart") then return obj.Position end
     if obj:IsA("Model") then
-        local ok, cf = pcall(function()
-            return obj:GetPivot()
-        end)
+        local ok, cf = pcall(function() return obj:GetPivot() end)
         if ok and cf then return cf.Position end
         local bp = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
         if bp then return bp.Position end
@@ -242,7 +369,234 @@ local function CollectCreatures(container, out)
 end
 
 -- ==========================================
--- 4. INISIALISASI GUI UTAMA & HEADER
+-- 4. LOADER DATABASE RARITY & MUTASI (MULTI-SOURCE)
+-- ==========================================
+local function SafeRequire(mod, timeout)
+    if not (mod and mod:IsA("ModuleScript")) then
+        return false, nil
+    end
+    local done, ok, res = false, false, nil
+    task.spawn(function()
+        ok, res = pcall(require, mod)
+        done = true
+    end)
+    local t0 = os.clock()
+    local cap = timeout or 0.5
+    while not done and (os.clock() - t0) < cap do
+        task.wait(0.02)
+    end
+    if not done then
+        return false, "TIMEOUT"
+    end
+    return ok, res
+end
+
+local function FindModuleByPath(...)
+    local cur = ReplicatedStorage
+    local parts = { ... }
+    for i = 1, #parts do
+        if not cur then return nil end
+        cur = cur:FindFirstChild(parts[i])
+    end
+    if cur and cur:IsA("ModuleScript") then return cur end
+    return nil
+end
+
+local function RegisterFishEntry(idRaw, data)
+    local id = Trim(idRaw)
+    if id == "" then return false end
+    local existing = FishDB[id]
+    local isNew = (existing == nil)
+    if not existing then
+        existing = {
+            id = id,
+            name = PrettyName(id),
+            rarityKey = "unknown",
+            zone = nil,
+            value = nil
+        }
+        FishDB[id] = existing
+    end
+
+    if type(data) == "table" then
+        local nm = data.name or data.Name
+        if type(nm) == "string" and Trim(nm) ~= "" then
+            existing.name = Trim(nm)
+        end
+        local rar = data.rarity or data.Rarity or data.tier or data.Tier
+        if type(rar) == "string" and Trim(rar) ~= "" then
+            local rk = NormalizeRarityKey(rar)
+            if rk ~= "unknown" or existing.rarityKey == "unknown" then
+                existing.rarityKey = rk
+            end
+        end
+        local zn = data.zone or data.Zone
+        if type(zn) == "string" and Trim(zn) ~= "" then
+            existing.zone = Trim(zn)
+        end
+        local val = data.Value or data.value
+        if type(val) == "number" and val > 0 then
+            existing.value = val
+        end
+    end
+
+    local nk = NormKey(id)
+    if nk ~= "" then FishDBNorm[nk] = existing end
+    local nameNorm = NormKey(existing.name)
+    if nameNorm ~= "" and not FishDBNorm[nameNorm] then
+        FishDBNorm[nameNorm] = existing
+    end
+
+    return isNew
+end
+
+local function ScanGuiFishIndexFallback(force)
+    if not force and (os.clock() - guiFallbackLast) < 10 then
+        return 0
+    end
+    guiFallbackLast = os.clock()
+
+    local pg = LP:FindFirstChild("PlayerGui")
+    local menus = pg and pg:FindFirstChild("WaterFishMenus")
+    local fIndex = menus and menus:FindFirstChild("FishIndex")
+    local habitats = fIndex and fIndex:FindFirstChild("Habitats")
+    if not habitats then return 0 end
+
+    local added = 0
+    for _, hab in ipairs(habitats:GetChildren()) do
+        local cards = hab:FindFirstChild("Cards")
+        if cards then
+            for _, card in ipairs(cards:GetChildren()) do
+                local rarLbl = card:FindFirstChild("Rarity")
+                if rarLbl and (rarLbl:IsA("TextLabel") or rarLbl:IsA("TextBox")) then
+                    local rarTxt = Trim(rarLbl.Text)
+                    if rarTxt ~= "" then
+                        local prev = FishDB[card.Name]
+                        if not prev or prev.rarityKey == "unknown" then
+                            local nmLbl = card:FindFirstChild("Name") or card:FindFirstChild("Title")
+                            local nmTxt = (nmLbl and nmLbl:IsA("TextLabel")) and Trim(nmLbl.Text) or nil
+                            local isNew = RegisterFishEntry(card.Name, {
+                                name = (nmTxt and nmTxt ~= "") and nmTxt or nil,
+                                rarity = rarTxt,
+                                zone = hab.Name
+                            })
+                            if isNew then added = added + 1 end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return added
+end
+
+local function LoadGameDatabases()
+    local sources = {}
+    local addedTotal = 0
+
+    -- 1) Mutasi: ReplicatedStorage.Capture.WaterFishMutations
+    local mutMod = FindModuleByPath("Capture", "WaterFishMutations")
+    if mutMod then
+        local ok, tbl = SafeRequire(mutMod, 0.5)
+        if ok and type(tbl) == "table" and type(tbl.ById) == "table" then
+            local orderRank = {}
+            local maxRank = 1
+            if type(tbl.Order) == "table" then
+                for idx, idStr in ipairs(tbl.Order) do
+                    orderRank[tostring(idStr):lower()] = idx
+                    if idx > maxRank then maxRank = idx end
+                end
+            end
+            local built = {}
+            for k, v in pairs(tbl.ById) do
+                if type(v) == "table" then
+                    local id = tostring(v.id or v.name or k)
+                    local low = id:lower()
+                    local rk = orderRank[low] or ((low == "normal") and 1 or (maxRank + 1))
+                    if rk > maxRank then maxRank = rk end
+                    built[low] = {
+                        id = id,
+                        name = tostring(v.name or id),
+                        rank = rk,
+                        mult = (type(v.multiplier) == "number") and v.multiplier or 1,
+                        color = (typeof(v.color) == "Color3") and v.color or Color3.fromRGB(220, 235, 255),
+                        isMut = (low ~= "normal")
+                    }
+                end
+            end
+            if next(built) then
+                MutDB = built
+                mutUnknownRank = maxRank + 1
+                sources[#sources + 1] = "Mut"
+            end
+        end
+    end
+
+    -- 2) Rarity & Nama Utama: ReplicatedStorage.Capture.FishIndexCatalog
+    local indexMod = FindModuleByPath("Capture", "FishIndexCatalog")
+    if indexMod then
+        local ok, tbl = SafeRequire(indexMod, 0.6)
+        if ok and type(tbl) == "table" then
+            local byId = (type(tbl.ById) == "table") and tbl.ById or tbl
+            local n = 0
+            for k, v in pairs(byId) do
+                if type(v) == "table" and (v.rarity or v.Rarity or v.name) then
+                    local id = tostring(v.id or v.Id or k)
+                    if RegisterFishEntry(id, v) then
+                        addedTotal = addedTotal + 1
+                    end
+                    n = n + 1
+                end
+            end
+            if n > 0 then sources[#sources + 1] = "Index" end
+        end
+    end
+
+    -- 3) Value dasar & pelengkap rarity: ReplicatedStorage.Capture.CaptureConfig
+    local cfgMod = FindModuleByPath("Capture", "CaptureConfig")
+    if cfgMod then
+        local ok, tbl = SafeRequire(cfgMod, 0.6)
+        if ok and type(tbl) == "table" and type(tbl.Creatures) == "table" then
+            local n = 0
+            for k, v in pairs(tbl.Creatures) do
+                if type(v) == "table" then
+                    local id = tostring(v.Id or v.id or k)
+                    if RegisterFishEntry(id, v) then
+                        addedTotal = addedTotal + 1
+                    end
+                    n = n + 1
+                end
+            end
+            if n > 0 then sources[#sources + 1] = "Cfg" end
+        end
+    end
+
+    -- 4) Fallback UI FishIndex jika modul belum lengkap
+    if addedTotal == 0 then
+        local fbAdded = ScanGuiFishIndexFallback(true)
+        if fbAdded > 0 then
+            addedTotal = addedTotal + fbAdded
+            sources[#sources + 1] = "GUI"
+        end
+    end
+
+    dbCount = 0
+    for _ in pairs(FishDB) do dbCount = dbCount + 1 end
+    dbSource = (#sources > 0) and table.concat(sources, "+") or "none"
+    dbReady = true
+end
+
+local function LookupCreatureInfo(creatureId)
+    local info = FishDB[creatureId]
+    if info then return info end
+    local nk = NormKey(creatureId)
+    info = FishDBNorm[nk]
+    if info then return info end
+    return nil
+end
+
+-- ==========================================
+-- 5. INISIALISASI GUI UTAMA & HEADER
 -- ==========================================
 local SG = Mk("ScreenGui", SafeGuiParent(), {
     Name = "IbanCSSRadar",
@@ -254,7 +608,7 @@ local EspFolder = Mk("Folder", SafeEspParent(), { Name = "IbanCSS_ESP" })
 
 local Main = Mk("Frame", SG, {
     Size = UDim2.new(0, WIN_W, 0, WIN_H),
-    Position = UDim2.new(0, 12, 0, 58),
+    Position = UDim2.new(0, 12, 0, 48),
     BackgroundColor3 = C.BG,
     BorderSizePixel = 0,
     Active = true,
@@ -278,7 +632,7 @@ Mk("TextLabel", Header, {
     TextSize = 12,
     TextColor3 = C.Txt,
     TextXAlignment = Enum.TextXAlignment.Left,
-    Text = "Seafood<font color=\"rgb(0,200,255)\">Radar</font> v2"
+    Text = "Seafood<font color=\"rgb(0,200,255)\">Radar</font> v3"
 })
 
 local MinBtn = Mk("TextButton", Header, {
@@ -333,7 +687,7 @@ do
 end
 
 -- ==========================================
--- 5. TAB BAR (PAGE 1: RADAR | PAGE 2: UNIVERSAL)
+-- 6. TAB BAR (PAGE 1: RADAR | PAGE 2: UNIVERSAL)
 -- ==========================================
 local TabBar = Mk("Frame", Main, {
     Size = UDim2.new(1, 0, 0, TAB_H),
@@ -386,7 +740,7 @@ Mk("Frame", TabBar, {
 })
 
 -- ==========================================
--- 6. PAGE 1: SEAFOOD RADAR & BASE TP
+-- 7. PAGE 1: SEAFOOD RADAR (RARITY + MUTATION FILTER)
 -- ==========================================
 local Page1 = Mk("Frame", Main, {
     Size = UDim2.new(1, -14, 1, -(HDR_H + TAB_H + 10)),
@@ -396,28 +750,34 @@ local Page1 = Mk("Frame", Main, {
 })
 
 -- Baris 1: Set Base | TP to Base
-local SetBaseBtn = MakeBtn(Page1, "Set Base", UDim2.new(0.485, 0, 0, 30), UDim2.new(0, 0, 0, 2), C.Warn)
-local TpBaseBtn  = MakeBtn(Page1, "TP to Base", UDim2.new(0.485, 0, 0, 30), UDim2.new(0.515, 0, 0, 2), C.Ok)
+local SetBaseBtn = MakeBtn(Page1, "Set Base", UDim2.new(0.485, 0, 0, 28), UDim2.new(0, 0, 0, 2), C.Warn)
+local TpBaseBtn  = MakeBtn(Page1, "TP to Base", UDim2.new(0.485, 0, 0, 28), UDim2.new(0.515, 0, 0, 2), C.Ok)
 
 -- Baris 2: Radar ON/OFF | Refresh
-local RadarBtn   = MakeBtn(Page1, "Radar: OFF", UDim2.new(0.57, 0, 0, 30), UDim2.new(0, 0, 0, 37), C.Sub)
-local RefreshBtn = MakeBtn(Page1, "Refresh", UDim2.new(0.40, 0, 0, 30), UDim2.new(0.60, 0, 0, 37), C.Acc)
+local RadarBtn   = MakeBtn(Page1, "Radar: OFF", UDim2.new(0.57, 0, 0, 28), UDim2.new(0, 0, 0, 34), C.Sub)
+local RefreshBtn = MakeBtn(Page1, "Refresh", UDim2.new(0.40, 0, 0, 28), UDim2.new(0.60, 0, 0, 34), C.Acc)
+
+-- Baris 3: Filter Tier Dropdown | Toggle Mutasi Only
+local TierBtn = MakeBtn(Page1, "Tier: All ▼", UDim2.new(0.57, 0, 0, 26), UDim2.new(0, 0, 0, 66), C.Acc, C.Item, 10)
+Stroke(TierBtn, C.Acc, 1, 0.72)
+
+local MutOnlyBtn = MakeBtn(Page1, "Mutasi: OFF", UDim2.new(0.40, 0, 0, 26), UDim2.new(0.60, 0, 0, 66), C.Sub, C.Item, 10)
 
 local RadarStatus = Mk("TextLabel", Page1, {
-    Size = UDim2.new(1, 0, 0, 16),
-    Position = UDim2.new(0, 2, 0, 70),
+    Size = UDim2.new(1, 0, 0, 15),
+    Position = UDim2.new(0, 2, 0, 95),
     BackgroundTransparency = 1,
     Font = Enum.Font.Gotham,
     TextSize = 10,
     TextColor3 = C.Sub,
     TextXAlignment = Enum.TextXAlignment.Left,
     TextTruncate = Enum.TextTruncate.AtEnd,
-    Text = "Base: belum | Tekan Radar/Refresh"
+    Text = "Memuat database rarity..."
 })
 
 local RadarScroll = Mk("ScrollingFrame", Page1, {
-    Size = UDim2.new(1, 0, 1, -88),
-    Position = UDim2.new(0, 0, 0, 88),
+    Size = UDim2.new(1, 0, 1, -112),
+    Position = UDim2.new(0, 0, 0, 112),
     BackgroundColor3 = C.Panel,
     BorderSizePixel = 0,
     ScrollBarThickness = 4,
@@ -440,8 +800,34 @@ table.insert(uiConns, RadarLayout:GetPropertyChangedSignal("AbsoluteContentSize"
     RadarScroll.CanvasSize = UDim2.new(0, 0, 0, RadarLayout.AbsoluteContentSize.Y + 8)
 end))
 
+-- Dropdown menu untuk filter Tier (scrollable biar aman di layar pendek)
+local DropMenu = Mk("ScrollingFrame", Page1, {
+    Size = UDim2.new(0.57, 0, 0, 128),
+    Position = UDim2.new(0, 0, 0, 94),
+    BackgroundColor3 = Color3.fromRGB(26, 30, 39),
+    BorderSizePixel = 0,
+    ScrollBarThickness = 3,
+    ScrollBarImageColor3 = C.Acc,
+    CanvasSize = UDim2.new(0, 0, 0, #TIER_FILTERS * 25 + 6),
+    Active = true,
+    Visible = false,
+    ZIndex = 30
+})
+Corner(DropMenu, 6)
+Stroke(DropMenu, C.Acc, 1, 0.35)
+Mk("UIPadding", DropMenu, {
+    PaddingTop = UDim.new(0, 3),
+    PaddingBottom = UDim.new(0, 3),
+    PaddingLeft = UDim.new(0, 4),
+    PaddingRight = UDim.new(0, 5)
+})
+Mk("UIListLayout", DropMenu, {
+    Padding = UDim.new(0, 2),
+    SortOrder = Enum.SortOrder.LayoutOrder
+})
+
 -- ==========================================
--- 7. PAGE 2: UNIVERSAL (TANPA NOCLIP & ESP)
+-- 8. PAGE 2: UNIVERSAL (TANPA NOCLIP & PLAYER ESP)
 -- ==========================================
 local Page2 = Mk("Frame", Main, {
     Size = UDim2.new(1, -14, 1, -(HDR_H + TAB_H + 10)),
@@ -450,10 +836,9 @@ local Page2 = Mk("Frame", Main, {
     Visible = false
 })
 
--- Baris 1: Speed + Input Angka
-local SpeedBtn = MakeBtn(Page2, "Speed: OFF", UDim2.new(1, -68, 0, 30), UDim2.new(0, 0, 0, 2), C.Sub)
+local SpeedBtn = MakeBtn(Page2, "Speed: OFF", UDim2.new(1, -68, 0, 28), UDim2.new(0, 0, 0, 2), C.Sub)
 local SpeedIn = Mk("TextBox", Page2, {
-    Size = UDim2.new(0, 62, 0, 30),
+    Size = UDim2.new(0, 62, 0, 28),
     Position = UDim2.new(1, -62, 0, 2),
     BackgroundColor3 = Color3.fromRGB(45, 50, 64),
     BorderSizePixel = 0,
@@ -468,11 +853,10 @@ local SpeedIn = Mk("TextBox", Page2, {
 Corner(SpeedIn, 6)
 Stroke(SpeedIn, C.Acc, 1, 0.7)
 
--- Baris 2: Fly + Input Angka
-local FlyBtn = MakeBtn(Page2, "Fly: OFF", UDim2.new(1, -68, 0, 30), UDim2.new(0, 0, 0, 37), C.Sub)
+local FlyBtn = MakeBtn(Page2, "Fly: OFF", UDim2.new(1, -68, 0, 28), UDim2.new(0, 0, 0, 34), C.Sub)
 local FlyIn = Mk("TextBox", Page2, {
-    Size = UDim2.new(0, 62, 0, 30),
-    Position = UDim2.new(1, -62, 0, 37),
+    Size = UDim2.new(0, 62, 0, 28),
+    Position = UDim2.new(1, -62, 0, 34),
     BackgroundColor3 = Color3.fromRGB(45, 50, 64),
     BorderSizePixel = 0,
     Font = Enum.Font.GothamBold,
@@ -486,16 +870,14 @@ local FlyIn = Mk("TextBox", Page2, {
 Corner(FlyIn, 6)
 Stroke(FlyIn, C.Acc, 1, 0.7)
 
--- Baris 3: AirWalk | TP Tool
-local AirWalkBtn = MakeBtn(Page2, "AirWalk: OFF", UDim2.new(0.485, 0, 0, 28), UDim2.new(0, 0, 0, 72), C.Sub)
-local TpToolBtn  = MakeBtn(Page2, "TP Tool: ON", UDim2.new(0.485, 0, 0, 28), UDim2.new(0.515, 0, 0, 72), C.Ok, C.OnBG)
+local AirWalkBtn = MakeBtn(Page2, "AirWalk: OFF", UDim2.new(0.485, 0, 0, 28), UDim2.new(0, 0, 0, 66), C.Sub)
+local TpToolBtn  = MakeBtn(Page2, "TP Tool: ON", UDim2.new(0.485, 0, 0, 28), UDim2.new(0.515, 0, 0, 66), C.Ok, C.OnBG)
 
--- Baris 4: Save Point
-local SaveBtn = MakeBtn(Page2, "+ Save Point", UDim2.new(1, 0, 0, 28), UDim2.new(0, 0, 0, 105), C.Txt, C.BlueBG)
+local SaveBtn = MakeBtn(Page2, "+ Save Point", UDim2.new(1, 0, 0, 28), UDim2.new(0, 0, 0, 98), C.Txt, C.BlueBG)
 
 local UniStatus = Mk("TextLabel", Page2, {
-    Size = UDim2.new(1, 0, 0, 16),
-    Position = UDim2.new(0, 2, 0, 136),
+    Size = UDim2.new(1, 0, 0, 15),
+    Position = UDim2.new(0, 2, 0, 129),
     BackgroundTransparency = 1,
     Font = Enum.Font.Gotham,
     TextSize = 10,
@@ -506,8 +888,8 @@ local UniStatus = Mk("TextLabel", Page2, {
 })
 
 local WpScroll = Mk("ScrollingFrame", Page2, {
-    Size = UDim2.new(1, 0, 1, -154),
-    Position = UDim2.new(0, 0, 0, 154),
+    Size = UDim2.new(1, 0, 1, -146),
+    Position = UDim2.new(0, 0, 0, 146),
     BackgroundColor3 = C.Panel,
     BorderSizePixel = 0,
     ScrollBarThickness = 4,
@@ -541,10 +923,18 @@ local function SetUniStatus(txt, col)
 end
 
 -- ==========================================
--- 8. SWITCH TAB & MINIMIZE
+-- 9. SWITCH TAB, DROPDOWN, & MINIMIZE
 -- ==========================================
+local function SetDropOpen(state)
+    dropOpen = state
+    DropMenu.Visible = state
+    local lbl = TIER_FILTERS[minTierIdx].label
+    TierBtn.Text = "Tier: " .. lbl .. (state and " ▲" or " ▼")
+end
+
 local function SetTab(tabIdx)
     activeTab = tabIdx
+    SetDropOpen(false)
     if not isMin then
         Page1.Visible = (tabIdx == 1)
         Page2.Visible = (tabIdx == 2)
@@ -560,11 +950,12 @@ Tab2Btn.MouseButton1Click:Connect(function() SetTab(2) end)
 
 MinBtn.MouseButton1Click:Connect(function()
     isMin = not isMin
+    SetDropOpen(false)
     if isMin then
         TabBar.Visible = false
         Page1.Visible = false
         Page2.Visible = false
-        Main.Size = UDim2.new(0, 180, 0, HDR_H)
+        Main.Size = UDim2.new(0, 185, 0, HDR_H)
         MinBtn.Text = "+"
     else
         Main.Size = UDim2.new(0, WIN_W, 0, WIN_H)
@@ -575,8 +966,53 @@ MinBtn.MouseButton1Click:Connect(function()
     end
 end)
 
+-- Isi pilihan dropdown Tier
+for idx, f in ipairs(TIER_FILTERS) do
+    local col = C.Txt
+    if f.minRank >= 2 then
+        for _, meta in pairs(RARITY_META) do
+            if meta.rank == f.minRank then
+                col = meta.color
+                break
+            end
+        end
+    end
+    local opt = Mk("TextButton", DropMenu, {
+        LayoutOrder = idx,
+        Size = UDim2.new(1, 0, 0, 23),
+        BackgroundColor3 = C.Item,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        TextSize = 10,
+        TextColor3 = col,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        AutoButtonColor = false,
+        ZIndex = 31,
+        Text = "  " .. f.label
+    })
+    Corner(opt, 4)
+    opt.MouseEnter:Connect(function() opt.BackgroundColor3 = C.Hover end)
+    opt.MouseLeave:Connect(function() opt.BackgroundColor3 = C.Item end)
+    opt.MouseButton1Click:Connect(function()
+        minTierIdx = idx
+        TierBtn.TextColor3 = (f.minRank == 0) and C.Acc or col
+        SetDropOpen(false)
+        if env.CSSRefreshNow then env.CSSRefreshNow() end
+    end)
+end
+
+TierBtn.MouseButton1Click:Connect(function()
+    SetDropOpen(not dropOpen)
+end)
+
+MutOnlyBtn.MouseButton1Click:Connect(function()
+    mutOnly = not mutOnly
+    StyleToggle(MutOnlyBtn, mutOnly, "Mutasi: ON", "Mutasi: OFF", Color3.fromRGB(255, 165, 255), C.MutOnBG)
+    if env.CSSRefreshNow then env.CSSRefreshNow() end
+end)
+
 -- ==========================================
--- 9. LOGIKA PAGE 1: ESP & RADAR HEWAN LAUT
+-- 10. LOGIKA PAGE 1: ESP & RADAR RARITY ASLI
 -- ==========================================
 local function ClearEsp()
     EspFolder:ClearAllChildren()
@@ -589,7 +1025,9 @@ local function RenderEsp(groups, hrpPos)
 
     for _, g in ipairs(groups) do
         if bbUsed >= MAX_BB and hlUsed >= MAX_HL then break end
-        local col = RarityColor(g.count)
+
+        local rarCol = g.rarityMeta.color
+        local outlineCol = g.mutMeta.isMut and g.mutMeta.color or rarCol
         local list = g.list
 
         if hrpPos and #list > 1 then
@@ -601,6 +1039,13 @@ local function RenderEsp(groups, hrpPos)
             end)
         end
 
+        local topLine = (g.mutMeta.isMut and "★ " or "") .. g.displayName .. " (" .. g.count .. "x)"
+        local subLine = "[" .. g.rarityMeta.label .. "]"
+        if g.mutMeta.isMut then
+            local mTag = FormatMult(g.mutMeta.mult)
+            subLine = subLine .. " " .. g.mutMeta.name:upper() .. (mTag ~= "" and (" " .. mTag) or "")
+        end
+
         for _, obj in ipairs(list) do
             if bbUsed >= MAX_BB and hlUsed >= MAX_HL then break end
             local adornee = GetAdornee(obj)
@@ -609,29 +1054,40 @@ local function RenderEsp(groups, hrpPos)
                     bbUsed = bbUsed + 1
                     local bb = Mk("BillboardGui", EspFolder, {
                         Adornee = adornee,
-                        Size = UDim2.new(0, 130, 0, 22),
-                        StudsOffset = Vector3.new(0, 2.5, 0),
+                        Size = UDim2.new(0, 160, 0, 32),
+                        StudsOffset = Vector3.new(0, 2.7, 0),
                         AlwaysOnTop = true,
-                        MaxDistance = 800
+                        MaxDistance = 900
                     })
                     Mk("TextLabel", bb, {
-                        Size = UDim2.new(1, 0, 1, 0),
+                        Size = UDim2.new(1, 0, 0, 16),
+                        Position = UDim2.new(0, 0, 0, 0),
                         BackgroundTransparency = 1,
                         Font = Enum.Font.GothamBold,
                         TextSize = 11,
-                        TextColor3 = col,
-                        TextStrokeTransparency = 0.25,
-                        Text = g.name .. " (" .. g.count .. "x)"
+                        TextColor3 = g.mutMeta.isMut and g.mutMeta.color or C.Txt,
+                        TextStrokeTransparency = 0.2,
+                        Text = topLine
+                    })
+                    Mk("TextLabel", bb, {
+                        Size = UDim2.new(1, 0, 0, 14),
+                        Position = UDim2.new(0, 0, 0, 15),
+                        BackgroundTransparency = 1,
+                        Font = Enum.Font.GothamBold,
+                        TextSize = 10,
+                        TextColor3 = rarCol,
+                        TextStrokeTransparency = 0.2,
+                        Text = subLine
                     })
                 end
                 if hlUsed < MAX_HL then
                     hlUsed = hlUsed + 1
                     Mk("Highlight", EspFolder, {
                         Adornee = obj,
-                        FillColor = col,
-                        FillTransparency = 0.65,
-                        OutlineColor = col,
-                        OutlineTransparency = 0.1,
+                        FillColor = rarCol,
+                        FillTransparency = g.mutMeta.isMut and 0.55 or 0.72,
+                        OutlineColor = outlineCol,
+                        OutlineTransparency = 0.05,
                         DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
                     })
                 end
@@ -644,25 +1100,40 @@ local function EnsureRadarRow(idx)
     if rowPool[idx] then return rowPool[idx] end
     local btn = Mk("TextButton", RadarScroll, {
         LayoutOrder = idx,
-        Size = UDim2.new(1, 0, 0, 28),
+        Size = UDim2.new(1, 0, 0, 36),
         BackgroundColor3 = C.Item,
         BorderSizePixel = 0,
-        Font = Enum.Font.GothamMedium,
-        TextSize = 11,
-        TextColor3 = C.Txt,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextTruncate = Enum.TextTruncate.AtEnd,
         AutoButtonColor = false,
         Text = ""
     })
     Corner(btn, 5)
-    Mk("UIPadding", btn, {
-        PaddingLeft = UDim.new(0, 8),
-        PaddingRight = UDim.new(0, 6)
+
+    local bar = Mk("Frame", btn, {
+        Name = "Bar",
+        Size = UDim2.new(0, 3, 1, -8),
+        Position = UDim2.new(0, 4, 0, 4),
+        BackgroundColor3 = C.Acc,
+        BorderSizePixel = 0
     })
+    Corner(bar, 2)
+
+    local titleLbl = Mk("TextLabel", btn, {
+        Name = "Title",
+        Size = UDim2.new(1, -56, 0, 16),
+        Position = UDim2.new(0, 12, 0, 3),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        TextColor3 = C.Txt,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        Text = ""
+    })
+
     local distLbl = Mk("TextLabel", btn, {
-        Size = UDim2.new(0, 44, 1, 0),
-        Position = UDim2.new(1, -44, 0, 0),
+        Name = "Dist",
+        Size = UDim2.new(0, 42, 0, 16),
+        Position = UDim2.new(1, -46, 0, 3),
         BackgroundTransparency = 1,
         Font = Enum.Font.Gotham,
         TextSize = 10,
@@ -671,27 +1142,38 @@ local function EnsureRadarRow(idx)
         Text = ""
     })
 
-    btn.MouseEnter:Connect(function()
-        btn.BackgroundColor3 = C.Hover
-    end)
-    btn.MouseLeave:Connect(function()
-        btn.BackgroundColor3 = C.Item
-    end)
+    local subLbl = Mk("TextLabel", btn, {
+        Name = "Sub",
+        Size = UDim2.new(1, -18, 0, 14),
+        Position = UDim2.new(0, 12, 0, 19),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 9,
+        TextColor3 = C.Sub,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        Text = ""
+    })
+
+    btn.MouseEnter:Connect(function() btn.BackgroundColor3 = C.Hover end)
+    btn.MouseLeave:Connect(function() btn.BackgroundColor3 = C.Item end)
     btn.MouseButton1Click:Connect(function()
-        local name = rowName[idx]
-        local g = name and groupsByName[name]
+        local key = rowKey[idx]
+        local g = key and groupsByKey[key]
         if not g then return end
 
         local valid = {}
         for _, obj in ipairs(g.list) do
-            local p = GetObjPos(obj)
-            if p then
-                valid[#valid + 1] = { obj = obj, pos = p }
+            if obj:IsDescendantOf(workspace) then
+                local p = GetObjPos(obj)
+                if p then
+                    valid[#valid + 1] = { obj = obj, pos = p }
+                end
             end
         end
 
         if #valid == 0 then
-            SetRadarStatus(name .. " hilang, refresh...", C.Bad)
+            SetRadarStatus(g.displayName .. " hilang, refresh...", C.Bad)
             if env.CSSRefreshNow then env.CSSRefreshNow() end
             return
         end
@@ -704,16 +1186,19 @@ local function EnsureRadarRow(idx)
             end)
         end
 
-        local nIdx = ((clickIdx[name] or 0) % #valid) + 1
-        clickIdx[name] = nIdx
+        local nIdx = ((clickIdx[key] or 0) % #valid) + 1
+        clickIdx[key] = nIdx
         local target = valid[nIdx]
 
         if TeleportTo(CFrame.new(target.pos + Vector3.new(0, 3.5, 0))) then
             btn.BackgroundColor3 = C.Ok
-            SetRadarStatus("TP → " .. name .. " (" .. nIdx .. "/" .. #valid .. ")", C.Ok)
+            titleLbl.TextColor3 = C.BG
+            SetRadarStatus("TP → " .. g.displayName .. " [" .. g.rarityMeta.short .. "] (" .. nIdx .. "/" .. #valid .. ")", C.Ok)
             task.delay(0.28, function()
-                if btn and btn.Parent then
+                if alive and btn and btn.Parent then
                     btn.BackgroundColor3 = C.Item
+                    local curG = rowKey[idx] and groupsByKey[rowKey[idx]]
+                    titleLbl.TextColor3 = (curG and curG.mutMeta.isMut) and curG.mutMeta.color or C.Txt
                 end
             end)
         else
@@ -721,9 +1206,14 @@ local function EnsureRadarRow(idx)
         end
     end)
 
-    rowPool[idx] = btn
-    rowDist[idx] = distLbl
-    return btn
+    rowPool[idx] = {
+        btn = btn,
+        bar = bar,
+        title = titleLbl,
+        dist = distLbl,
+        sub = subLbl
+    }
+    return rowPool[idx]
 end
 
 local function RefreshRadar()
@@ -731,9 +1221,7 @@ local function RefreshRadar()
     local folder = GetCreaturesFolder()
     if not folder then
         ClearEsp()
-        for i = 1, #rowPool do
-            rowPool[i].Visible = false
-        end
+        for i = 1, #rowPool do rowPool[i].btn.Visible = false end
         SetRadarStatus("Folder Creatures tidak ketemu!", C.Bad)
         return
     end
@@ -741,59 +1229,157 @@ local function RefreshRadar()
     local raw = {}
     CollectCreatures(folder, raw)
 
-    local map = {}
-    local groups = {}
     local hrp = GetHRP()
     local hp = hrp and hrp.Position or nil
+    local missingRarity = false
+
+    local map = {}
+    local allGroups = {}
 
     for _, obj in ipairs(raw) do
-        local name = CleanCreatureName(obj.Name)
-        local g = map[name]
+        local attrId = obj:GetAttribute("CreatureId")
+        local cid = (type(attrId) == "string" and Trim(attrId) ~= "") and Trim(attrId) or CleanCreatureId(obj.Name)
+        local attrZone = obj:GetAttribute("CreatureZone")
+        local attrMut = obj:GetAttribute("Mutation")
+        local attrMult = obj:GetAttribute("ValueMultiplier")
+
+        local dbInfo = LookupCreatureInfo(cid)
+        if not dbInfo or dbInfo.rarityKey == "unknown" then
+            missingRarity = true
+        end
+
+        local rarKey = dbInfo and dbInfo.rarityKey or "unknown"
+        local rarMeta = GetRarityMeta(rarKey)
+        local mutMeta = GetMutationMeta(attrMut, attrMult)
+        local zoneName = (type(attrZone) == "string" and Trim(attrZone) ~= "") and Trim(attrZone) or (dbInfo and dbInfo.zone) or nil
+        local displayName = (dbInfo and dbInfo.name) or PrettyName(cid)
+        local estValue = nil
+        if dbInfo and dbInfo.value then
+            local mult = (type(attrMult) == "number" and attrMult > 0) and attrMult or mutMeta.mult or 1
+            estValue = dbInfo.value * mult
+        end
+
+        local key = cid .. "::" .. mutMeta.id:lower()
+        local g = map[key]
         if not g then
-            g = { name = name, list = {}, count = 0, near = math.huge }
-            map[name] = g
-            groups[#groups + 1] = g
+            g = {
+                key = key,
+                id = cid,
+                displayName = displayName,
+                rarityKey = rarKey,
+                rarityMeta = rarMeta,
+                mutMeta = mutMeta,
+                zone = zoneName,
+                estValue = estValue,
+                list = {},
+                count = 0,
+                near = math.huge
+            }
+            map[key] = g
+            allGroups[#allGroups + 1] = g
         end
         g.list[#g.list + 1] = obj
         g.count = g.count + 1
+        if estValue and (not g.estValue or estValue > g.estValue) then
+            g.estValue = estValue
+        end
         if hp then
             local p = GetObjPos(obj)
             if p then
                 local d = (p - hp).Magnitude
-                if d < g.near then
-                    g.near = d
+                if d < g.near then g.near = d end
+            end
+        end
+    end
+
+    -- Jika ada ikan baru belum masuk DB modul, coba cek fallback GUI FishIndex (cooldown 10s)
+    if missingRarity and dbReady then
+        local added = ScanGuiFishIndexFallback(false)
+        if added > 0 then
+            dbCount = 0
+            for _ in pairs(FishDB) do dbCount = dbCount + 1 end
+            for _, g in ipairs(allGroups) do
+                local info = LookupCreatureInfo(g.id)
+                if info and info.rarityKey ~= "unknown" then
+                    g.rarityKey = info.rarityKey
+                    g.rarityMeta = GetRarityMeta(info.rarityKey)
+                    if not g.zone and info.zone then g.zone = info.zone end
                 end
             end
         end
     end
 
-    table.sort(groups, function(a, b)
+    -- Filter sesuai pilihan Tier & Mutasi
+    local minRank = TIER_FILTERS[minTierIdx].minRank
+    local shown = {}
+    for _, g in ipairs(allGroups) do
+        local passTier = (minRank == 0) or (g.rarityMeta.rank >= minRank)
+        local passMut = (not mutOnly) or g.mutMeta.isMut
+        if passTier and passMut then
+            shown[#shown + 1] = g
+        end
+    end
+
+    -- Urutkan: Rarity tertinggi -> Mutasi tertinggi -> Jumlah paling sedikit -> Jarak terdekat -> Nama A-Z
+    table.sort(shown, function(a, b)
+        if a.rarityMeta.rank ~= b.rarityMeta.rank then
+            return a.rarityMeta.rank > b.rarityMeta.rank
+        end
+        if a.mutMeta.rank ~= b.mutMeta.rank then
+            return a.mutMeta.rank > b.mutMeta.rank
+        end
         if a.count ~= b.count then
             return a.count < b.count
         end
-        return a.name:lower() < b.name:lower()
+        if a.near ~= b.near then
+            return a.near < b.near
+        end
+        return a.displayName:lower() < b.displayName:lower()
     end)
 
-    groupsByName = map
+    groupsByKey = map
 
-    for i, g in ipairs(groups) do
-        local btn = EnsureRadarRow(i)
-        rowName[i] = g.name
-        btn.Text = g.name .. " (" .. g.count .. "x)"
-        btn.TextColor3 = RarityColor(g.count)
-        rowDist[i].Text = (g.near < math.huge) and (math.floor(g.near) .. "m") or ""
-        btn.Visible = true
+    for i, g in ipairs(shown) do
+        local row = EnsureRadarRow(i)
+        rowKey[i] = g.key
+
+        row.bar.BackgroundColor3 = g.rarityMeta.color
+        local prefix = g.mutMeta.isMut and "★ " or ""
+        row.title.Text = prefix .. g.displayName .. " (" .. g.count .. "x)"
+        row.title.TextColor3 = g.mutMeta.isMut and g.mutMeta.color or C.Txt
+        row.dist.Text = (g.near < math.huge) and (math.floor(g.near) .. "m") or ""
+
+        local metaParts = { g.rarityMeta.label }
+        if g.mutMeta.isMut then
+            local mTag = FormatMult(g.mutMeta.mult)
+            metaParts[#metaParts + 1] = g.mutMeta.name:upper() .. (mTag ~= "" and (" " .. mTag) or "")
+        end
+        if g.zone then
+            metaParts[#metaParts + 1] = g.zone
+        end
+        if not g.mutMeta.isMut and g.estValue then
+            local cash = FormatCash(g.estValue)
+            if cash then metaParts[#metaParts + 1] = cash end
+        end
+
+        row.sub.Text = table.concat(metaParts, " • ")
+        row.sub.TextColor3 = g.rarityMeta.color
+        row.btn.Visible = true
     end
-    for i = #groups + 1, #rowPool do
-        rowName[i] = nil
-        rowPool[i].Visible = false
+    for i = #shown + 1, #rowPool do
+        rowKey[i] = nil
+        rowPool[i].btn.Visible = false
     end
 
-    RenderEsp(groups, hp)
+    RenderEsp(shown, hp)
 
-    local baseTxt = baseCFrame and "Base: OK" or "Base: belum"
+    local dbTag = dbReady and ("DB:" .. dbCount) or "DB:..."
     local modeTxt = radarOn and "ON" or "OFF"
-    SetRadarStatus(baseTxt .. " | " .. #groups .. " jenis (" .. #raw .. ") | " .. modeTxt, radarOn and C.Ok or C.Sub)
+    if #shown == 0 and #raw > 0 then
+        SetRadarStatus(dbTag .. " | 0 cocok filter (" .. #raw .. " di laut)", C.Warn)
+    else
+        SetRadarStatus(dbTag .. " | " .. #shown .. " jenis (" .. #raw .. ") | " .. modeTxt, radarOn and C.Ok or C.Sub)
+    end
 end
 env.CSSRefreshNow = RefreshRadar
 
@@ -839,6 +1425,9 @@ RadarBtn.MouseButton1Click:Connect(function()
 end)
 
 RefreshBtn.MouseButton1Click:Connect(function()
+    if dbCount == 0 then
+        LoadGameDatabases()
+    end
     RefreshRadar()
     RefreshBtn.BackgroundColor3 = C.Acc
     RefreshBtn.TextColor3 = C.BG
@@ -851,17 +1440,11 @@ RefreshBtn.MouseButton1Click:Connect(function()
 end)
 
 -- ==========================================
--- 10. LOGIKA PAGE 2: SPEED, FLY, AIRWALK, TP TOOL, WAYPOINT
+-- 11. LOGIKA PAGE 2: SPEED, FLY, AIRWALK, TP TOOL, WAYPOINT
 -- ==========================================
 local function DestroyFlyBodies()
-    if bv then
-        pcall(function() bv:Destroy() end)
-        bv = nil
-    end
-    if bg then
-        pcall(function() bg:Destroy() end)
-        bg = nil
-    end
+    if bv then pcall(function() bv:Destroy() end) bv = nil end
+    if bg then pcall(function() bg:Destroy() end) bg = nil end
 end
 
 local function AttachFlyBodies(hrp)
@@ -895,25 +1478,18 @@ local function EnsureAirPart()
 end
 
 local function RemoveTpTool()
-    if toolConn then
-        pcall(function() toolConn:Disconnect() end)
-        toolConn = nil
-    end
+    if toolConn then pcall(function() toolConn:Disconnect() end) toolConn = nil end
     tpToolObj = nil
     local bp = LP:FindFirstChild("Backpack")
     if bp then
         for _, t in ipairs(bp:GetChildren()) do
-            if t:IsA("Tool") and t.Name == TP_TOOL_NAME then
-                t:Destroy()
-            end
+            if t:IsA("Tool") and t.Name == TP_TOOL_NAME then t:Destroy() end
         end
     end
     local ch = LP.Character
     if ch then
         for _, t in ipairs(ch:GetChildren()) do
-            if t:IsA("Tool") and t.Name == TP_TOOL_NAME then
-                t:Destroy()
-            end
+            if t:IsA("Tool") and t.Name == TP_TOOL_NAME then t:Destroy() end
         end
     end
 end
@@ -923,8 +1499,6 @@ local function EnsureTpTool()
     local bp = LP:FindFirstChild("Backpack")
     local ch = LP.Character
     if not bp then return end
-
-    -- Cegah duplikat jika sudah ada di Backpack atau sedang dipegang di Character
     if (bp:FindFirstChild(TP_TOOL_NAME)) or (ch and ch:FindFirstChild(TP_TOOL_NAME)) then
         return
     end
@@ -936,10 +1510,7 @@ local function EnsureTpTool()
     tool.Parent = bp
     tpToolObj = tool
 
-    if toolConn then
-        pcall(function() toolConn:Disconnect() end)
-        toolConn = nil
-    end
+    if toolConn then pcall(function() toolConn:Disconnect() end) toolConn = nil end
     toolConn = tool.Activated:Connect(function()
         if not alive or not tpToolEnabled then return end
         local mouse = LP:GetMouse()
@@ -951,13 +1522,10 @@ local function EnsureTpTool()
     end)
 end
 
--- Toggle Speed
 SpeedBtn.MouseButton1Click:Connect(function()
     local _, hum = GetCharParts()
     if not speedEnabled then
-        if hum then
-            defaultWalkSpeed = hum.WalkSpeed
-        end
+        if hum then defaultWalkSpeed = hum.WalkSpeed end
         speedEnabled = true
         StyleToggle(SpeedBtn, true, "Speed: ON", "Speed: OFF", C.Ok)
         local spd = ParseNumber(SpeedIn.Text, DEFAULT_SPEED_VAL)
@@ -966,14 +1534,11 @@ SpeedBtn.MouseButton1Click:Connect(function()
     else
         speedEnabled = false
         StyleToggle(SpeedBtn, false, "Speed: ON", "Speed: OFF", C.Ok)
-        if hum then
-            hum.WalkSpeed = defaultWalkSpeed
-        end
+        if hum then hum.WalkSpeed = defaultWalkSpeed end
         SetUniStatus("Speed OFF (kembali " .. math.floor(defaultWalkSpeed) .. ")", C.Sub)
     end
 end)
 
--- Toggle Fly
 FlyBtn.MouseButton1Click:Connect(function()
     if not flyEnabled then
         local _, hum, hrp = GetCharParts()
@@ -993,7 +1558,6 @@ FlyBtn.MouseButton1Click:Connect(function()
     end
 end)
 
--- Toggle AirWalk
 AirWalkBtn.MouseButton1Click:Connect(function()
     if not airWalkEnabled then
         local hrp = GetHRP()
@@ -1016,7 +1580,6 @@ AirWalkBtn.MouseButton1Click:Connect(function()
     end
 end)
 
--- Toggle TP Tool
 TpToolBtn.MouseButton1Click:Connect(function()
     tpToolEnabled = not tpToolEnabled
     StyleToggle(TpToolBtn, tpToolEnabled, "TP Tool: ON", "TP Tool: OFF", C.Ok)
@@ -1029,7 +1592,6 @@ TpToolBtn.MouseButton1Click:Connect(function()
     end
 end)
 
--- Save Point (Waypoints + Tombol Delete)
 SaveBtn.MouseButton1Click:Connect(function()
     local hrp = GetHRP()
     if not hrp then
@@ -1045,13 +1607,13 @@ SaveBtn.MouseButton1Click:Connect(function()
 
     local wpFrame = Mk("Frame", WpScroll, {
         LayoutOrder = myId,
-        Size = UDim2.new(1, 0, 0, 30),
+        Size = UDim2.new(1, 0, 0, 28),
         BackgroundTransparency = 1
     })
     waypoints[myId] = wpFrame
 
     local tpBtn = Mk("TextButton", wpFrame, {
-        Size = UDim2.new(1, -36, 1, 0),
+        Size = UDim2.new(1, -34, 1, 0),
         Position = UDim2.new(0, 0, 0, 0),
         BackgroundColor3 = C.Item,
         BorderSizePixel = 0,
@@ -1064,13 +1626,10 @@ SaveBtn.MouseButton1Click:Connect(function()
         Text = "Point " .. myId
     })
     Corner(tpBtn, 5)
-    Mk("UIPadding", tpBtn, {
-        PaddingLeft = UDim.new(0, 8),
-        PaddingRight = UDim.new(0, 6)
-    })
+    Mk("UIPadding", tpBtn, { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 6) })
     Mk("TextLabel", tpBtn, {
-        Size = UDim2.new(0, 92, 1, 0),
-        Position = UDim2.new(1, -92, 0, 0),
+        Size = UDim2.new(0, 96, 1, 0),
+        Position = UDim2.new(1, -96, 0, 0),
         BackgroundTransparency = 1,
         Font = Enum.Font.Gotham,
         TextSize = 9,
@@ -1080,8 +1639,8 @@ SaveBtn.MouseButton1Click:Connect(function()
     })
 
     local delBtn = Mk("TextButton", wpFrame, {
-        Size = UDim2.new(0, 32, 1, 0),
-        Position = UDim2.new(1, -32, 0, 0),
+        Size = UDim2.new(0, 30, 1, 0),
+        Position = UDim2.new(1, -30, 0, 0),
         BackgroundColor3 = Color3.fromRGB(165, 45, 50),
         BorderSizePixel = 0,
         Font = Enum.Font.GothamBold,
@@ -1093,7 +1652,6 @@ SaveBtn.MouseButton1Click:Connect(function()
 
     tpBtn.MouseEnter:Connect(function() tpBtn.BackgroundColor3 = C.Hover end)
     tpBtn.MouseLeave:Connect(function() tpBtn.BackgroundColor3 = C.Item end)
-
     tpBtn.MouseButton1Click:Connect(function()
         if TeleportTo(savedCF + Vector3.new(0, 2, 0)) then
             tpBtn.BackgroundColor3 = C.Ok
@@ -1130,7 +1688,6 @@ SaveBtn.MouseButton1Click:Connect(function()
     end)
 end)
 
--- Loop RenderStepped: Speed, Fly (3D Camera), AirWalk
 table.insert(uiConns, RunService.RenderStepped:Connect(function()
     if not alive then return end
     local _, hum, hrp = GetCharParts()
@@ -1138,9 +1695,7 @@ table.insert(uiConns, RunService.RenderStepped:Connect(function()
 
     if speedEnabled and hum.Health > 0 then
         local targetSpeed = ParseNumber(SpeedIn.Text, DEFAULT_SPEED_VAL)
-        if hum.WalkSpeed ~= targetSpeed then
-            hum.WalkSpeed = targetSpeed
-        end
+        if hum.WalkSpeed ~= targetSpeed then hum.WalkSpeed = targetSpeed end
     end
 
     if flyEnabled and hum.Health > 0 then
@@ -1158,7 +1713,6 @@ table.insert(uiConns, RunService.RenderStepped:Connect(function()
                 flatLook = (flatLook.Magnitude > 0.001) and flatLook.Unit or Vector3.new(0, 0, -1)
                 local flatRight = Vector3.new(right.X, 0, right.Z)
                 flatRight = (flatRight.Magnitude > 0.001) and flatRight.Unit or Vector3.new(1, 0, 0)
-
                 local fwd = moveDir:Dot(flatLook)
                 local rgt = moveDir:Dot(flatRight)
                 local flyDir = (look * fwd) + (right * rgt)
@@ -1175,7 +1729,6 @@ table.insert(uiConns, RunService.RenderStepped:Connect(function()
     end
 end))
 
--- Handler Respawn: jaga Speed, Fly, AirWalk, dan TP Tool tetap stabil
 table.insert(uiConns, LP.CharacterAdded:Connect(function(newChar)
     if not alive then return end
     task.spawn(function()
@@ -1184,9 +1737,7 @@ table.insert(uiConns, LP.CharacterAdded:Connect(function(newChar)
         if not alive then return end
         if hum then
             defaultWalkSpeed = hum.WalkSpeed
-            if speedEnabled then
-                hum.WalkSpeed = ParseNumber(SpeedIn.Text, DEFAULT_SPEED_VAL)
-            end
+            if speedEnabled then hum.WalkSpeed = ParseNumber(SpeedIn.Text, DEFAULT_SPEED_VAL) end
         end
         if hrp and airWalkEnabled then
             local part = EnsureAirPart()
@@ -1205,49 +1756,34 @@ table.insert(uiConns, LP.CharacterAdded:Connect(function(newChar)
 end))
 
 -- ==========================================
--- 11. CLEANUP / CLOSE
+-- 12. CLEANUP / CLOSE
 -- ==========================================
 local function Kill()
     if not alive then return end
     alive = false
     radarOn = false
 
-    -- Bersihkan Page 1
     ClearEsp()
-    if EspFolder and EspFolder.Parent then
-        EspFolder:Destroy()
-    end
+    if EspFolder and EspFolder.Parent then EspFolder:Destroy() end
 
-    -- Bersihkan Page 2 & pulihkan karakter
     if speedEnabled then
         local _, hum = GetCharParts()
-        if hum then
-            pcall(function() hum.WalkSpeed = defaultWalkSpeed end)
-        end
+        if hum then pcall(function() hum.WalkSpeed = defaultWalkSpeed end) end
         speedEnabled = false
     end
     flyEnabled = false
     DestroyFlyBodies()
 
     airWalkEnabled = false
-    if airPart then
-        pcall(function() airPart:Destroy() end)
-        airPart = nil
-    end
+    if airPart then pcall(function() airPart:Destroy() end) airPart = nil end
 
     tpToolEnabled = false
     RemoveTpTool()
 
-    -- Putus seluruh koneksi event
-    for _, c in ipairs(uiConns) do
-        pcall(function() c:Disconnect() end)
-    end
+    for _, c in ipairs(uiConns) do pcall(function() c:Disconnect() end) end
     table.clear(uiConns)
 
-    if SG and SG.Parent then
-        SG:Destroy()
-    end
-
+    if SG and SG.Parent then SG:Destroy() end
     env.CSSRadarKill = nil
     env.CSSRefreshNow = nil
 end
@@ -1255,15 +1791,24 @@ end
 env.CSSRadarKill = Kill
 CloseBtn.MouseButton1Click:Connect(Kill)
 
--- Berikan TP Tool langsung saat pertama execute (sesuai default ON)
+-- ==========================================
+-- 13. STARTUP
+-- ==========================================
 EnsureTpTool()
 
--- Loop Auto-Refresh Radar Page 1
+task.spawn(function()
+    LoadGameDatabases()
+    if not alive then return end
+    if radarOn then
+        RefreshRadar()
+    else
+        SetRadarStatus("DB siap: " .. dbCount .. " ikan (" .. dbSource .. ") | Tekan Radar/Refresh", C.Ok)
+    end
+end)
+
 task.spawn(function()
     while alive do
-        if radarOn then
-            RefreshRadar()
-        end
+        if radarOn then RefreshRadar() end
         task.wait(SCAN_INTERVAL)
     end
 end)
