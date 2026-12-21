@@ -1,0 +1,1269 @@
+-- [[ CATCH SEAFOOD SIM - SEAFOODRADAR V2 (PAGE 1: RADAR | PAGE 2: UNIVERSAL) ]] --
+-- Dibuat khusus tanpa Noclip & tanpa Player ESP dari Gemini Universal Hub.
+
+local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local LP = Players.LocalPlayer
+
+-- Bersihkan instance lama jika re-execute
+local env = (getgenv and getgenv()) or _G
+if env.CSSRadarKill then
+    pcall(env.CSSRadarKill)
+end
+
+-- ==========================================
+-- 1. KONFIGURASI & TEMA
+-- ==========================================
+local C = {
+    BG       = Color3.fromRGB(20, 22, 28),
+    Panel    = Color3.fromRGB(14, 16, 22),
+    Header   = Color3.fromRGB(28, 31, 40),
+    Item     = Color3.fromRGB(34, 38, 48),
+    Hover    = Color3.fromRGB(48, 54, 68),
+    OnBG     = Color3.fromRGB(28, 66, 46),
+    BlueBG   = Color3.fromRGB(22, 72, 128),
+    Acc      = Color3.fromRGB(0, 200, 255),
+    Txt      = Color3.fromRGB(240, 244, 250),
+    Sub      = Color3.fromRGB(160, 168, 182),
+    Ok       = Color3.fromRGB(80, 255, 130),
+    Warn     = Color3.fromRGB(255, 205, 85),
+    Bad      = Color3.fromRGB(255, 95, 95),
+    Myth     = Color3.fromRGB(255, 115, 155)
+}
+
+local WIN_W = 250
+local WIN_H = 360
+local HDR_H = 32
+local TAB_H = 28
+
+local MAX_BB = 60
+local MAX_HL = 25
+local SCAN_INTERVAL = 3
+
+local DEFAULT_SPEED_VAL = 50
+local DEFAULT_FLY_VAL = 50
+local TP_TOOL_NAME = "TP Tool"
+
+-- ==========================================
+-- 2. STATE GLOBAL
+-- ==========================================
+local alive = true
+local activeTab = 1
+local isMin = false
+
+-- State Page 1 (Radar)
+local radarOn = false
+local baseCFrame = nil
+local groupsByName = {}
+local clickIdx = {}
+local rowPool = {}
+local rowName = {}
+local rowDist = {}
+
+-- State Page 2 (Universal)
+local speedEnabled = false
+local flyEnabled = false
+local airWalkEnabled = false
+local tpToolEnabled = true
+
+local defaultWalkSpeed = 16
+local bv, bg = nil, nil
+local airPart = nil
+local airY = 0
+local wpCounter = 0
+local wpActiveCount = 0
+local waypoints = {}
+
+local uiConns = {}
+local toolConn = nil
+local tpToolObj = nil
+
+-- ==========================================
+-- 3. HELPER UMUM
+-- ==========================================
+local function SafeGuiParent()
+    local ok, g = pcall(function()
+        return gethui and gethui()
+    end)
+    if ok and g then return g end
+    local ok2 = pcall(function()
+        return CoreGui.Name
+    end)
+    return ok2 and CoreGui or LP:WaitForChild("PlayerGui")
+end
+
+local function SafeEspParent()
+    local ok = pcall(function()
+        return CoreGui.Name
+    end)
+    return ok and CoreGui or LP:WaitForChild("PlayerGui")
+end
+
+local function Mk(cls, par, props)
+    local o = Instance.new(cls)
+    if props then
+        for k, v in pairs(props) do
+            o[k] = v
+        end
+    end
+    o.Parent = par
+    return o
+end
+
+local function Corner(par, r)
+    return Mk("UICorner", par, { CornerRadius = UDim.new(0, r or 6) })
+end
+
+local function Stroke(par, col, thick, trans)
+    return Mk("UIStroke", par, {
+        Color = col or C.Acc,
+        Thickness = thick or 1,
+        Transparency = trans or 0.45
+    })
+end
+
+local function MakeBtn(par, txt, size, pos, col, bgCol)
+    local b = Mk("TextButton", par, {
+        Size = size,
+        Position = pos,
+        BackgroundColor3 = bgCol or C.Item,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        TextColor3 = col or C.Txt,
+        Text = txt,
+        AutoButtonColor = false
+    })
+    Corner(b, 6)
+    return b
+end
+
+local function StyleToggle(btn, isOn, onText, offText, onCol)
+    btn.Text = isOn and onText or offText
+    btn.BackgroundColor3 = isOn and C.OnBG or C.Item
+    btn.TextColor3 = isOn and (onCol or C.Ok) or C.Sub
+end
+
+local function ParseNumber(text, fallback)
+    local cleaned = tostring(text or ""):gsub("%s+", "")
+    local n = tonumber(cleaned)
+    if n and n > 0 and n == n and n < math.huge then
+        return math.clamp(n, 1, 1000)
+    end
+    return fallback
+end
+
+local function GetCharParts()
+    local ch = LP.Character
+    if not ch then return nil, nil, nil end
+    local hum = ch:FindFirstChildOfClass("Humanoid")
+    local hrp = ch:FindFirstChild("HumanoidRootPart") or ch.PrimaryPart
+    return ch, hum, hrp
+end
+
+local function GetHRP()
+    local _, _, hrp = GetCharParts()
+    return hrp
+end
+
+local function TeleportTo(cf)
+    local hrp = GetHRP()
+    if not hrp then return false end
+    hrp.AssemblyLinearVelocity = Vector3.zero
+    hrp.AssemblyAngularVelocity = Vector3.zero
+    -- Sinkronkan ketinggian AirWalk saat TP agar tidak terhalang lantai udara lama
+    if airWalkEnabled and airPart and airPart.Parent then
+        airY = cf.Position.Y - 3.5
+        airPart.CFrame = CFrame.new(cf.Position.X, airY, cf.Position.Z)
+    end
+    hrp.CFrame = cf
+    return true
+end
+
+local function FormatShortPos(vec)
+    return string.format("(%d, %d, %d)", math.floor(vec.X + 0.5), math.floor(vec.Y + 0.5), math.floor(vec.Z + 0.5))
+end
+
+local function CleanCreatureName(raw)
+    local n = tostring(raw or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    n = n:gsub("[%s_]+#?%d+$", "")
+    return (n ~= "") and n or "Unknown"
+end
+
+local function RarityColor(cnt)
+    if cnt <= 2 then return C.Myth end
+    if cnt <= 5 then return C.Warn end
+    if cnt <= 10 then return C.Acc end
+    return C.Txt
+end
+
+local function GetCreaturesFolder()
+    return workspace:FindFirstChild("Creatures") or workspace:FindFirstChild("Creatures", true)
+end
+
+local function GetObjPos(obj)
+    if not (obj and obj.Parent) then return nil end
+    if obj:IsA("BasePart") then return obj.Position end
+    if obj:IsA("Model") then
+        local ok, cf = pcall(function()
+            return obj:GetPivot()
+        end)
+        if ok and cf then return cf.Position end
+        local bp = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+        if bp then return bp.Position end
+    end
+    return nil
+end
+
+local function GetAdornee(obj)
+    if obj:IsA("BasePart") then return obj end
+    if obj:IsA("Model") then
+        return obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+    end
+    return nil
+end
+
+local function CollectCreatures(container, out)
+    for _, ch in ipairs(container:GetChildren()) do
+        if ch:IsA("Folder") then
+            CollectCreatures(ch, out)
+        elseif ch:IsA("Model") then
+            if GetObjPos(ch) then
+                out[#out + 1] = ch
+            end
+        elseif ch:IsA("BasePart") and not ch:IsA("SpawnLocation") then
+            if not ch.Name:lower():find("spawn", 1, true) and ch.Transparency < 1 then
+                out[#out + 1] = ch
+            end
+        end
+    end
+end
+
+-- ==========================================
+-- 4. INISIALISASI GUI UTAMA & HEADER
+-- ==========================================
+local SG = Mk("ScreenGui", SafeGuiParent(), {
+    Name = "IbanCSSRadar",
+    ResetOnSpawn = false,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+})
+
+local EspFolder = Mk("Folder", SafeEspParent(), { Name = "IbanCSS_ESP" })
+
+local Main = Mk("Frame", SG, {
+    Size = UDim2.new(0, WIN_W, 0, WIN_H),
+    Position = UDim2.new(0, 12, 0, 58),
+    BackgroundColor3 = C.BG,
+    BorderSizePixel = 0,
+    Active = true,
+    ClipsDescendants = true
+})
+Corner(Main, 9)
+Stroke(Main, C.Acc, 1.5, 0.4)
+
+local Header = Mk("Frame", Main, {
+    Size = UDim2.new(1, 0, 0, HDR_H),
+    BackgroundColor3 = C.Header,
+    BorderSizePixel = 0
+})
+
+Mk("TextLabel", Header, {
+    Size = UDim2.new(1, -68, 1, 0),
+    Position = UDim2.new(0, 10, 0, 0),
+    BackgroundTransparency = 1,
+    RichText = true,
+    Font = Enum.Font.GothamBold,
+    TextSize = 12,
+    TextColor3 = C.Txt,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Text = "Seafood<font color=\"rgb(0,200,255)\">Radar</font> v2"
+})
+
+local MinBtn = Mk("TextButton", Header, {
+    Size = UDim2.new(0, 28, 1, 0),
+    Position = UDim2.new(1, -58, 0, 0),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    TextSize = 19,
+    TextColor3 = C.Sub,
+    Text = "-"
+})
+
+local CloseBtn = Mk("TextButton", Header, {
+    Size = UDim2.new(0, 28, 1, 0),
+    Position = UDim2.new(1, -30, 0, 0),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    TextSize = 13,
+    TextColor3 = C.Bad,
+    Text = "X"
+})
+
+-- Drag Header (Support Touch HP & Mouse PC)
+do
+    local dragging, dragInput, dragStart, startPos
+    table.insert(uiConns, Header.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = i.Position
+            startPos = Main.Position
+            i.Changed:Connect(function()
+                if i.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end))
+    table.insert(uiConns, Header.InputChanged:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch then
+            dragInput = i
+        end
+    end))
+    table.insert(uiConns, UIS.InputChanged:Connect(function(i)
+        if i == dragInput and dragging then
+            local d = i.Position - dragStart
+            Main.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + d.X,
+                startPos.Y.Scale, startPos.Y.Offset + d.Y
+            )
+        end
+    end))
+end
+
+-- ==========================================
+-- 5. TAB BAR (PAGE 1: RADAR | PAGE 2: UNIVERSAL)
+-- ==========================================
+local TabBar = Mk("Frame", Main, {
+    Size = UDim2.new(1, 0, 0, TAB_H),
+    Position = UDim2.new(0, 0, 0, HDR_H),
+    BackgroundColor3 = Color3.fromRGB(24, 27, 35),
+    BorderSizePixel = 0
+})
+
+local Tab1Btn = Mk("TextButton", TabBar, {
+    Size = UDim2.new(0.5, 0, 1, 0),
+    Position = UDim2.new(0, 0, 0, 0),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    TextSize = 11,
+    TextColor3 = C.Acc,
+    Text = "1. Radar"
+})
+
+local Tab1Line = Mk("Frame", TabBar, {
+    Size = UDim2.new(0.5, -16, 0, 2),
+    Position = UDim2.new(0, 8, 1, -2),
+    BackgroundColor3 = C.Acc,
+    BorderSizePixel = 0
+})
+
+local Tab2Btn = Mk("TextButton", TabBar, {
+    Size = UDim2.new(0.5, 0, 1, 0),
+    Position = UDim2.new(0.5, 0, 0, 0),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    TextSize = 11,
+    TextColor3 = C.Sub,
+    Text = "2. Universal"
+})
+
+local Tab2Line = Mk("Frame", TabBar, {
+    Size = UDim2.new(0.5, -16, 0, 2),
+    Position = UDim2.new(0.5, 8, 1, -2),
+    BackgroundColor3 = C.Acc,
+    BorderSizePixel = 0,
+    Visible = false
+})
+
+Mk("Frame", TabBar, {
+    Size = UDim2.new(1, 0, 0, 1),
+    Position = UDim2.new(0, 0, 1, -1),
+    BackgroundColor3 = C.Item,
+    BorderSizePixel = 0,
+    ZIndex = 0
+})
+
+-- ==========================================
+-- 6. PAGE 1: SEAFOOD RADAR & BASE TP
+-- ==========================================
+local Page1 = Mk("Frame", Main, {
+    Size = UDim2.new(1, -14, 1, -(HDR_H + TAB_H + 10)),
+    Position = UDim2.new(0, 7, 0, HDR_H + TAB_H + 4),
+    BackgroundTransparency = 1,
+    Visible = true
+})
+
+-- Baris 1: Set Base | TP to Base
+local SetBaseBtn = MakeBtn(Page1, "Set Base", UDim2.new(0.485, 0, 0, 30), UDim2.new(0, 0, 0, 2), C.Warn)
+local TpBaseBtn  = MakeBtn(Page1, "TP to Base", UDim2.new(0.485, 0, 0, 30), UDim2.new(0.515, 0, 0, 2), C.Ok)
+
+-- Baris 2: Radar ON/OFF | Refresh
+local RadarBtn   = MakeBtn(Page1, "Radar: OFF", UDim2.new(0.57, 0, 0, 30), UDim2.new(0, 0, 0, 37), C.Sub)
+local RefreshBtn = MakeBtn(Page1, "Refresh", UDim2.new(0.40, 0, 0, 30), UDim2.new(0.60, 0, 0, 37), C.Acc)
+
+local RadarStatus = Mk("TextLabel", Page1, {
+    Size = UDim2.new(1, 0, 0, 16),
+    Position = UDim2.new(0, 2, 0, 70),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham,
+    TextSize = 10,
+    TextColor3 = C.Sub,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextTruncate = Enum.TextTruncate.AtEnd,
+    Text = "Base: belum | Tekan Radar/Refresh"
+})
+
+local RadarScroll = Mk("ScrollingFrame", Page1, {
+    Size = UDim2.new(1, 0, 1, -88),
+    Position = UDim2.new(0, 0, 0, 88),
+    BackgroundColor3 = C.Panel,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 4,
+    ScrollBarImageColor3 = C.Acc,
+    CanvasSize = UDim2.new(0, 0, 0, 0)
+})
+Corner(RadarScroll, 6)
+Mk("UIPadding", RadarScroll, {
+    PaddingTop = UDim.new(0, 4),
+    PaddingBottom = UDim.new(0, 4),
+    PaddingLeft = UDim.new(0, 4),
+    PaddingRight = UDim.new(0, 6)
+})
+local RadarLayout = Mk("UIListLayout", RadarScroll, {
+    Padding = UDim.new(0, 3),
+    SortOrder = Enum.SortOrder.LayoutOrder
+})
+
+table.insert(uiConns, RadarLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    RadarScroll.CanvasSize = UDim2.new(0, 0, 0, RadarLayout.AbsoluteContentSize.Y + 8)
+end))
+
+-- ==========================================
+-- 7. PAGE 2: UNIVERSAL (TANPA NOCLIP & ESP)
+-- ==========================================
+local Page2 = Mk("Frame", Main, {
+    Size = UDim2.new(1, -14, 1, -(HDR_H + TAB_H + 10)),
+    Position = UDim2.new(0, 7, 0, HDR_H + TAB_H + 4),
+    BackgroundTransparency = 1,
+    Visible = false
+})
+
+-- Baris 1: Speed + Input Angka
+local SpeedBtn = MakeBtn(Page2, "Speed: OFF", UDim2.new(1, -68, 0, 30), UDim2.new(0, 0, 0, 2), C.Sub)
+local SpeedIn = Mk("TextBox", Page2, {
+    Size = UDim2.new(0, 62, 0, 30),
+    Position = UDim2.new(1, -62, 0, 2),
+    BackgroundColor3 = Color3.fromRGB(45, 50, 64),
+    BorderSizePixel = 0,
+    Font = Enum.Font.GothamBold,
+    TextSize = 12,
+    TextColor3 = C.Txt,
+    PlaceholderText = "50",
+    PlaceholderColor3 = C.Sub,
+    Text = tostring(DEFAULT_SPEED_VAL),
+    ClearTextOnFocus = false
+})
+Corner(SpeedIn, 6)
+Stroke(SpeedIn, C.Acc, 1, 0.7)
+
+-- Baris 2: Fly + Input Angka
+local FlyBtn = MakeBtn(Page2, "Fly: OFF", UDim2.new(1, -68, 0, 30), UDim2.new(0, 0, 0, 37), C.Sub)
+local FlyIn = Mk("TextBox", Page2, {
+    Size = UDim2.new(0, 62, 0, 30),
+    Position = UDim2.new(1, -62, 0, 37),
+    BackgroundColor3 = Color3.fromRGB(45, 50, 64),
+    BorderSizePixel = 0,
+    Font = Enum.Font.GothamBold,
+    TextSize = 12,
+    TextColor3 = C.Txt,
+    PlaceholderText = "50",
+    PlaceholderColor3 = C.Sub,
+    Text = tostring(DEFAULT_FLY_VAL),
+    ClearTextOnFocus = false
+})
+Corner(FlyIn, 6)
+Stroke(FlyIn, C.Acc, 1, 0.7)
+
+-- Baris 3: AirWalk | TP Tool
+local AirWalkBtn = MakeBtn(Page2, "AirWalk: OFF", UDim2.new(0.485, 0, 0, 28), UDim2.new(0, 0, 0, 72), C.Sub)
+local TpToolBtn  = MakeBtn(Page2, "TP Tool: ON", UDim2.new(0.485, 0, 0, 28), UDim2.new(0.515, 0, 0, 72), C.Ok, C.OnBG)
+
+-- Baris 4: Save Point
+local SaveBtn = MakeBtn(Page2, "+ Save Point", UDim2.new(1, 0, 0, 28), UDim2.new(0, 0, 0, 105), C.Txt, C.BlueBG)
+
+local UniStatus = Mk("TextLabel", Page2, {
+    Size = UDim2.new(1, 0, 0, 16),
+    Position = UDim2.new(0, 2, 0, 136),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham,
+    TextSize = 10,
+    TextColor3 = C.Sub,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextTruncate = Enum.TextTruncate.AtEnd,
+    Text = "Universal siap | 0 point tersimpan"
+})
+
+local WpScroll = Mk("ScrollingFrame", Page2, {
+    Size = UDim2.new(1, 0, 1, -154),
+    Position = UDim2.new(0, 0, 0, 154),
+    BackgroundColor3 = C.Panel,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 4,
+    ScrollBarImageColor3 = C.Acc,
+    CanvasSize = UDim2.new(0, 0, 0, 0)
+})
+Corner(WpScroll, 6)
+Mk("UIPadding", WpScroll, {
+    PaddingTop = UDim.new(0, 4),
+    PaddingBottom = UDim.new(0, 4),
+    PaddingLeft = UDim.new(0, 4),
+    PaddingRight = UDim.new(0, 6)
+})
+local WpLayout = Mk("UIListLayout", WpScroll, {
+    Padding = UDim.new(0, 4),
+    SortOrder = Enum.SortOrder.LayoutOrder
+})
+
+table.insert(uiConns, WpLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    WpScroll.CanvasSize = UDim2.new(0, 0, 0, WpLayout.AbsoluteContentSize.Y + 8)
+end))
+
+local function SetRadarStatus(txt, col)
+    RadarStatus.Text = txt
+    RadarStatus.TextColor3 = col or C.Sub
+end
+
+local function SetUniStatus(txt, col)
+    UniStatus.Text = txt
+    UniStatus.TextColor3 = col or C.Sub
+end
+
+-- ==========================================
+-- 8. SWITCH TAB & MINIMIZE
+-- ==========================================
+local function SetTab(tabIdx)
+    activeTab = tabIdx
+    if not isMin then
+        Page1.Visible = (tabIdx == 1)
+        Page2.Visible = (tabIdx == 2)
+    end
+    Tab1Btn.TextColor3 = (tabIdx == 1) and C.Acc or C.Sub
+    Tab2Btn.TextColor3 = (tabIdx == 2) and C.Acc or C.Sub
+    Tab1Line.Visible = (tabIdx == 1)
+    Tab2Line.Visible = (tabIdx == 2)
+end
+
+Tab1Btn.MouseButton1Click:Connect(function() SetTab(1) end)
+Tab2Btn.MouseButton1Click:Connect(function() SetTab(2) end)
+
+MinBtn.MouseButton1Click:Connect(function()
+    isMin = not isMin
+    if isMin then
+        TabBar.Visible = false
+        Page1.Visible = false
+        Page2.Visible = false
+        Main.Size = UDim2.new(0, 180, 0, HDR_H)
+        MinBtn.Text = "+"
+    else
+        Main.Size = UDim2.new(0, WIN_W, 0, WIN_H)
+        TabBar.Visible = true
+        Page1.Visible = (activeTab == 1)
+        Page2.Visible = (activeTab == 2)
+        MinBtn.Text = "-"
+    end
+end)
+
+-- ==========================================
+-- 9. LOGIKA PAGE 1: ESP & RADAR HEWAN LAUT
+-- ==========================================
+local function ClearEsp()
+    EspFolder:ClearAllChildren()
+end
+
+local function RenderEsp(groups, hrpPos)
+    ClearEsp()
+    if not radarOn then return end
+    local bbUsed, hlUsed = 0, 0
+
+    for _, g in ipairs(groups) do
+        if bbUsed >= MAX_BB and hlUsed >= MAX_HL then break end
+        local col = RarityColor(g.count)
+        local list = g.list
+
+        if hrpPos and #list > 1 then
+            table.sort(list, function(a, b)
+                local pa, pb = GetObjPos(a), GetObjPos(b)
+                if not pa then return false end
+                if not pb then return true end
+                return (pa - hrpPos).Magnitude < (pb - hrpPos).Magnitude
+            end)
+        end
+
+        for _, obj in ipairs(list) do
+            if bbUsed >= MAX_BB and hlUsed >= MAX_HL then break end
+            local adornee = GetAdornee(obj)
+            if adornee then
+                if bbUsed < MAX_BB then
+                    bbUsed = bbUsed + 1
+                    local bb = Mk("BillboardGui", EspFolder, {
+                        Adornee = adornee,
+                        Size = UDim2.new(0, 130, 0, 22),
+                        StudsOffset = Vector3.new(0, 2.5, 0),
+                        AlwaysOnTop = true,
+                        MaxDistance = 800
+                    })
+                    Mk("TextLabel", bb, {
+                        Size = UDim2.new(1, 0, 1, 0),
+                        BackgroundTransparency = 1,
+                        Font = Enum.Font.GothamBold,
+                        TextSize = 11,
+                        TextColor3 = col,
+                        TextStrokeTransparency = 0.25,
+                        Text = g.name .. " (" .. g.count .. "x)"
+                    })
+                end
+                if hlUsed < MAX_HL then
+                    hlUsed = hlUsed + 1
+                    Mk("Highlight", EspFolder, {
+                        Adornee = obj,
+                        FillColor = col,
+                        FillTransparency = 0.65,
+                        OutlineColor = col,
+                        OutlineTransparency = 0.1,
+                        DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                    })
+                end
+            end
+        end
+    end
+end
+
+local function EnsureRadarRow(idx)
+    if rowPool[idx] then return rowPool[idx] end
+    local btn = Mk("TextButton", RadarScroll, {
+        LayoutOrder = idx,
+        Size = UDim2.new(1, 0, 0, 28),
+        BackgroundColor3 = C.Item,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamMedium,
+        TextSize = 11,
+        TextColor3 = C.Txt,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        AutoButtonColor = false,
+        Text = ""
+    })
+    Corner(btn, 5)
+    Mk("UIPadding", btn, {
+        PaddingLeft = UDim.new(0, 8),
+        PaddingRight = UDim.new(0, 6)
+    })
+    local distLbl = Mk("TextLabel", btn, {
+        Size = UDim2.new(0, 44, 1, 0),
+        Position = UDim2.new(1, -44, 0, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        TextSize = 10,
+        TextColor3 = C.Sub,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Text = ""
+    })
+
+    btn.MouseEnter:Connect(function()
+        btn.BackgroundColor3 = C.Hover
+    end)
+    btn.MouseLeave:Connect(function()
+        btn.BackgroundColor3 = C.Item
+    end)
+    btn.MouseButton1Click:Connect(function()
+        local name = rowName[idx]
+        local g = name and groupsByName[name]
+        if not g then return end
+
+        local valid = {}
+        for _, obj in ipairs(g.list) do
+            local p = GetObjPos(obj)
+            if p then
+                valid[#valid + 1] = { obj = obj, pos = p }
+            end
+        end
+
+        if #valid == 0 then
+            SetRadarStatus(name .. " hilang, refresh...", C.Bad)
+            if env.CSSRefreshNow then env.CSSRefreshNow() end
+            return
+        end
+
+        local hrp = GetHRP()
+        if hrp then
+            local hp = hrp.Position
+            table.sort(valid, function(a, b)
+                return (a.pos - hp).Magnitude < (b.pos - hp).Magnitude
+            end)
+        end
+
+        local nIdx = ((clickIdx[name] or 0) % #valid) + 1
+        clickIdx[name] = nIdx
+        local target = valid[nIdx]
+
+        if TeleportTo(CFrame.new(target.pos + Vector3.new(0, 3.5, 0))) then
+            btn.BackgroundColor3 = C.Ok
+            SetRadarStatus("TP → " .. name .. " (" .. nIdx .. "/" .. #valid .. ")", C.Ok)
+            task.delay(0.28, function()
+                if btn and btn.Parent then
+                    btn.BackgroundColor3 = C.Item
+                end
+            end)
+        else
+            SetRadarStatus("Karakter belum siap!", C.Bad)
+        end
+    end)
+
+    rowPool[idx] = btn
+    rowDist[idx] = distLbl
+    return btn
+end
+
+local function RefreshRadar()
+    if not alive then return end
+    local folder = GetCreaturesFolder()
+    if not folder then
+        ClearEsp()
+        for i = 1, #rowPool do
+            rowPool[i].Visible = false
+        end
+        SetRadarStatus("Folder Creatures tidak ketemu!", C.Bad)
+        return
+    end
+
+    local raw = {}
+    CollectCreatures(folder, raw)
+
+    local map = {}
+    local groups = {}
+    local hrp = GetHRP()
+    local hp = hrp and hrp.Position or nil
+
+    for _, obj in ipairs(raw) do
+        local name = CleanCreatureName(obj.Name)
+        local g = map[name]
+        if not g then
+            g = { name = name, list = {}, count = 0, near = math.huge }
+            map[name] = g
+            groups[#groups + 1] = g
+        end
+        g.list[#g.list + 1] = obj
+        g.count = g.count + 1
+        if hp then
+            local p = GetObjPos(obj)
+            if p then
+                local d = (p - hp).Magnitude
+                if d < g.near then
+                    g.near = d
+                end
+            end
+        end
+    end
+
+    table.sort(groups, function(a, b)
+        if a.count ~= b.count then
+            return a.count < b.count
+        end
+        return a.name:lower() < b.name:lower()
+    end)
+
+    groupsByName = map
+
+    for i, g in ipairs(groups) do
+        local btn = EnsureRadarRow(i)
+        rowName[i] = g.name
+        btn.Text = g.name .. " (" .. g.count .. "x)"
+        btn.TextColor3 = RarityColor(g.count)
+        rowDist[i].Text = (g.near < math.huge) and (math.floor(g.near) .. "m") or ""
+        btn.Visible = true
+    end
+    for i = #groups + 1, #rowPool do
+        rowName[i] = nil
+        rowPool[i].Visible = false
+    end
+
+    RenderEsp(groups, hp)
+
+    local baseTxt = baseCFrame and "Base: OK" or "Base: belum"
+    local modeTxt = radarOn and "ON" or "OFF"
+    SetRadarStatus(baseTxt .. " | " .. #groups .. " jenis (" .. #raw .. ") | " .. modeTxt, radarOn and C.Ok or C.Sub)
+end
+env.CSSRefreshNow = RefreshRadar
+
+SetBaseBtn.MouseButton1Click:Connect(function()
+    local hrp = GetHRP()
+    if not hrp then
+        SetRadarStatus("Karakter belum siap!", C.Bad)
+        return
+    end
+    baseCFrame = hrp.CFrame
+    SetBaseBtn.BackgroundColor3 = C.Ok
+    SetBaseBtn.TextColor3 = C.BG
+    SetRadarStatus("Base disimpan! " .. FormatShortPos(baseCFrame.Position), C.Warn)
+    task.delay(0.32, function()
+        if alive then
+            SetBaseBtn.BackgroundColor3 = C.Item
+            SetBaseBtn.TextColor3 = C.Warn
+        end
+    end)
+end)
+
+TpBaseBtn.MouseButton1Click:Connect(function()
+    if not baseCFrame then
+        SetRadarStatus("Set Base dulu!", C.Bad)
+        return
+    end
+    if TeleportTo(baseCFrame + Vector3.new(0, 0.5, 0)) then
+        SetRadarStatus("Kembali ke Base!", C.Ok)
+    else
+        SetRadarStatus("Karakter belum siap!", C.Bad)
+    end
+end)
+
+RadarBtn.MouseButton1Click:Connect(function()
+    radarOn = not radarOn
+    StyleToggle(RadarBtn, radarOn, "Radar: ON", "Radar: OFF", C.Ok)
+    if radarOn then
+        RefreshRadar()
+    else
+        ClearEsp()
+        SetRadarStatus("Radar OFF | ESP dibersihkan", C.Sub)
+    end
+end)
+
+RefreshBtn.MouseButton1Click:Connect(function()
+    RefreshRadar()
+    RefreshBtn.BackgroundColor3 = C.Acc
+    RefreshBtn.TextColor3 = C.BG
+    task.delay(0.25, function()
+        if alive then
+            RefreshBtn.BackgroundColor3 = C.Item
+            RefreshBtn.TextColor3 = C.Acc
+        end
+    end)
+end)
+
+-- ==========================================
+-- 10. LOGIKA PAGE 2: SPEED, FLY, AIRWALK, TP TOOL, WAYPOINT
+-- ==========================================
+local function DestroyFlyBodies()
+    if bv then
+        pcall(function() bv:Destroy() end)
+        bv = nil
+    end
+    if bg then
+        pcall(function() bg:Destroy() end)
+        bg = nil
+    end
+end
+
+local function AttachFlyBodies(hrp)
+    DestroyFlyBodies()
+    local cam = workspace.CurrentCamera
+    bv = Instance.new("BodyVelocity")
+    bv.Name = "IbanCSS_FlyBV"
+    bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+    bv.Velocity = Vector3.zero
+    bv.Parent = hrp
+
+    bg = Instance.new("BodyGyro")
+    bg.Name = "IbanCSS_FlyBG"
+    bg.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
+    bg.P = 10000
+    bg.D = 100
+    bg.CFrame = cam and cam.CFrame or hrp.CFrame
+    bg.Parent = hrp
+end
+
+local function EnsureAirPart()
+    if not airPart then
+        airPart = Instance.new("Part")
+        airPart.Name = "IbanCSS_AirWalk"
+        airPart.Size = Vector3.new(15, 1, 15)
+        airPart.Anchored = true
+        airPart.CanCollide = true
+        airPart.Transparency = 1
+    end
+    return airPart
+end
+
+local function RemoveTpTool()
+    if toolConn then
+        pcall(function() toolConn:Disconnect() end)
+        toolConn = nil
+    end
+    tpToolObj = nil
+    local bp = LP:FindFirstChild("Backpack")
+    if bp then
+        for _, t in ipairs(bp:GetChildren()) do
+            if t:IsA("Tool") and t.Name == TP_TOOL_NAME then
+                t:Destroy()
+            end
+        end
+    end
+    local ch = LP.Character
+    if ch then
+        for _, t in ipairs(ch:GetChildren()) do
+            if t:IsA("Tool") and t.Name == TP_TOOL_NAME then
+                t:Destroy()
+            end
+        end
+    end
+end
+
+local function EnsureTpTool()
+    if not alive or not tpToolEnabled then return end
+    local bp = LP:FindFirstChild("Backpack")
+    local ch = LP.Character
+    if not bp then return end
+
+    -- Cegah duplikat jika sudah ada di Backpack atau sedang dipegang di Character
+    if (bp:FindFirstChild(TP_TOOL_NAME)) or (ch and ch:FindFirstChild(TP_TOOL_NAME)) then
+        return
+    end
+
+    local tool = Instance.new("Tool")
+    tool.Name = TP_TOOL_NAME
+    tool.RequiresHandle = false
+    tool.CanBeDropped = false
+    tool.Parent = bp
+    tpToolObj = tool
+
+    if toolConn then
+        pcall(function() toolConn:Disconnect() end)
+        toolConn = nil
+    end
+    toolConn = tool.Activated:Connect(function()
+        if not alive or not tpToolEnabled then return end
+        local mouse = LP:GetMouse()
+        if not (mouse and mouse.Hit) then return end
+        local targetCF = CFrame.new(mouse.Hit.Position + Vector3.new(0, 3, 0))
+        if TeleportTo(targetCF) then
+            SetUniStatus("TP Tool → " .. FormatShortPos(targetCF.Position), C.Ok)
+        end
+    end)
+end
+
+-- Toggle Speed
+SpeedBtn.MouseButton1Click:Connect(function()
+    local _, hum = GetCharParts()
+    if not speedEnabled then
+        if hum then
+            defaultWalkSpeed = hum.WalkSpeed
+        end
+        speedEnabled = true
+        StyleToggle(SpeedBtn, true, "Speed: ON", "Speed: OFF", C.Ok)
+        local spd = ParseNumber(SpeedIn.Text, DEFAULT_SPEED_VAL)
+        if hum then hum.WalkSpeed = spd end
+        SetUniStatus("Speed ON (" .. spd .. ")", C.Ok)
+    else
+        speedEnabled = false
+        StyleToggle(SpeedBtn, false, "Speed: ON", "Speed: OFF", C.Ok)
+        if hum then
+            hum.WalkSpeed = defaultWalkSpeed
+        end
+        SetUniStatus("Speed OFF (kembali " .. math.floor(defaultWalkSpeed) .. ")", C.Sub)
+    end
+end)
+
+-- Toggle Fly
+FlyBtn.MouseButton1Click:Connect(function()
+    if not flyEnabled then
+        local _, hum, hrp = GetCharParts()
+        if not (hrp and hum and hum.Health > 0) then
+            SetUniStatus("Karakter belum siap untuk Fly!", C.Bad)
+            return
+        end
+        flyEnabled = true
+        AttachFlyBodies(hrp)
+        StyleToggle(FlyBtn, true, "Fly: ON", "Fly: OFF", C.Ok)
+        SetUniStatus("Fly ON (speed " .. ParseNumber(FlyIn.Text, DEFAULT_FLY_VAL) .. ")", C.Ok)
+    else
+        flyEnabled = false
+        DestroyFlyBodies()
+        StyleToggle(FlyBtn, false, "Fly: ON", "Fly: OFF", C.Ok)
+        SetUniStatus("Fly OFF", C.Sub)
+    end
+end)
+
+-- Toggle AirWalk
+AirWalkBtn.MouseButton1Click:Connect(function()
+    if not airWalkEnabled then
+        local hrp = GetHRP()
+        if not hrp then
+            SetUniStatus("Karakter belum siap untuk AirWalk!", C.Bad)
+            return
+        end
+        airWalkEnabled = true
+        local part = EnsureAirPart()
+        airY = hrp.Position.Y - 3.5
+        part.CFrame = CFrame.new(hrp.Position.X, airY, hrp.Position.Z)
+        part.Parent = workspace
+        StyleToggle(AirWalkBtn, true, "AirWalk: ON", "AirWalk: OFF", C.Ok)
+        SetUniStatus("AirWalk ON (Y=" .. math.floor(airY) .. ")", C.Ok)
+    else
+        airWalkEnabled = false
+        if airPart then airPart.Parent = nil end
+        StyleToggle(AirWalkBtn, false, "AirWalk: ON", "AirWalk: OFF", C.Ok)
+        SetUniStatus("AirWalk OFF", C.Sub)
+    end
+end)
+
+-- Toggle TP Tool
+TpToolBtn.MouseButton1Click:Connect(function()
+    tpToolEnabled = not tpToolEnabled
+    StyleToggle(TpToolBtn, tpToolEnabled, "TP Tool: ON", "TP Tool: OFF", C.Ok)
+    if tpToolEnabled then
+        EnsureTpTool()
+        SetUniStatus("TP Tool aktif di Backpack", C.Ok)
+    else
+        RemoveTpTool()
+        SetUniStatus("TP Tool dihapus", C.Sub)
+    end
+end)
+
+-- Save Point (Waypoints + Tombol Delete)
+SaveBtn.MouseButton1Click:Connect(function()
+    local hrp = GetHRP()
+    if not hrp then
+        SetUniStatus("Karakter belum siap!", C.Bad)
+        return
+    end
+
+    local savedCF = hrp.CFrame
+    wpCounter = wpCounter + 1
+    wpActiveCount = wpActiveCount + 1
+    local myId = wpCounter
+    local shortCoords = FormatShortPos(savedCF.Position)
+
+    local wpFrame = Mk("Frame", WpScroll, {
+        LayoutOrder = myId,
+        Size = UDim2.new(1, 0, 0, 30),
+        BackgroundTransparency = 1
+    })
+    waypoints[myId] = wpFrame
+
+    local tpBtn = Mk("TextButton", wpFrame, {
+        Size = UDim2.new(1, -36, 1, 0),
+        Position = UDim2.new(0, 0, 0, 0),
+        BackgroundColor3 = C.Item,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        TextColor3 = C.Txt,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        AutoButtonColor = false,
+        Text = "Point " .. myId
+    })
+    Corner(tpBtn, 5)
+    Mk("UIPadding", tpBtn, {
+        PaddingLeft = UDim.new(0, 8),
+        PaddingRight = UDim.new(0, 6)
+    })
+    Mk("TextLabel", tpBtn, {
+        Size = UDim2.new(0, 92, 1, 0),
+        Position = UDim2.new(1, -92, 0, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        TextSize = 9,
+        TextColor3 = C.Sub,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Text = shortCoords
+    })
+
+    local delBtn = Mk("TextButton", wpFrame, {
+        Size = UDim2.new(0, 32, 1, 0),
+        Position = UDim2.new(1, -32, 0, 0),
+        BackgroundColor3 = Color3.fromRGB(165, 45, 50),
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        TextColor3 = C.Txt,
+        Text = "X"
+    })
+    Corner(delBtn, 5)
+
+    tpBtn.MouseEnter:Connect(function() tpBtn.BackgroundColor3 = C.Hover end)
+    tpBtn.MouseLeave:Connect(function() tpBtn.BackgroundColor3 = C.Item end)
+
+    tpBtn.MouseButton1Click:Connect(function()
+        if TeleportTo(savedCF + Vector3.new(0, 2, 0)) then
+            tpBtn.BackgroundColor3 = C.Ok
+            tpBtn.TextColor3 = C.BG
+            SetUniStatus("TP → Point " .. myId .. " " .. shortCoords, C.Ok)
+            task.delay(0.28, function()
+                if alive and tpBtn and tpBtn.Parent then
+                    tpBtn.BackgroundColor3 = C.Item
+                    tpBtn.TextColor3 = C.Txt
+                end
+            end)
+        else
+            SetUniStatus("Karakter belum siap!", C.Bad)
+        end
+    end)
+
+    delBtn.MouseButton1Click:Connect(function()
+        if waypoints[myId] then
+            waypoints[myId] = nil
+            wpActiveCount = math.max(0, wpActiveCount - 1)
+        end
+        wpFrame:Destroy()
+        SetUniStatus("Point " .. myId .. " dihapus (" .. wpActiveCount .. " tersisa)", C.Warn)
+    end)
+
+    SaveBtn.BackgroundColor3 = C.Ok
+    SaveBtn.TextColor3 = C.BG
+    SetUniStatus("Point " .. myId .. " disimpan! (" .. wpActiveCount .. " point)", C.Ok)
+    task.delay(0.28, function()
+        if alive then
+            SaveBtn.BackgroundColor3 = C.BlueBG
+            SaveBtn.TextColor3 = C.Txt
+        end
+    end)
+end)
+
+-- Loop RenderStepped: Speed, Fly (3D Camera), AirWalk
+table.insert(uiConns, RunService.RenderStepped:Connect(function()
+    if not alive then return end
+    local _, hum, hrp = GetCharParts()
+    if not (hum and hrp) then return end
+
+    if speedEnabled and hum.Health > 0 then
+        local targetSpeed = ParseNumber(SpeedIn.Text, DEFAULT_SPEED_VAL)
+        if hum.WalkSpeed ~= targetSpeed then
+            hum.WalkSpeed = targetSpeed
+        end
+    end
+
+    if flyEnabled and hum.Health > 0 then
+        if not (bv and bg and bv.Parent == hrp and bg.Parent == hrp) then
+            AttachFlyBodies(hrp)
+        end
+        local cam = workspace.CurrentCamera
+        if cam and bv and bg then
+            bg.CFrame = cam.CFrame
+            local moveDir = hum.MoveDirection
+            if moveDir.Magnitude > 0 then
+                local look = cam.CFrame.LookVector
+                local right = cam.CFrame.RightVector
+                local flatLook = Vector3.new(look.X, 0, look.Z)
+                flatLook = (flatLook.Magnitude > 0.001) and flatLook.Unit or Vector3.new(0, 0, -1)
+                local flatRight = Vector3.new(right.X, 0, right.Z)
+                flatRight = (flatRight.Magnitude > 0.001) and flatRight.Unit or Vector3.new(1, 0, 0)
+
+                local fwd = moveDir:Dot(flatLook)
+                local rgt = moveDir:Dot(flatRight)
+                local flyDir = (look * fwd) + (right * rgt)
+                local flySpd = ParseNumber(FlyIn.Text, DEFAULT_FLY_VAL)
+                bv.Velocity = (flyDir.Magnitude > 0) and (flyDir.Unit * flySpd) or Vector3.zero
+            else
+                bv.Velocity = Vector3.zero
+            end
+        end
+    end
+
+    if airWalkEnabled and airPart and airPart.Parent then
+        airPart.CFrame = CFrame.new(hrp.Position.X, airY, hrp.Position.Z)
+    end
+end))
+
+-- Handler Respawn: jaga Speed, Fly, AirWalk, dan TP Tool tetap stabil
+table.insert(uiConns, LP.CharacterAdded:Connect(function(newChar)
+    if not alive then return end
+    task.spawn(function()
+        local hum = newChar:WaitForChild("Humanoid", 8)
+        local hrp = newChar:WaitForChild("HumanoidRootPart", 8)
+        if not alive then return end
+        if hum then
+            defaultWalkSpeed = hum.WalkSpeed
+            if speedEnabled then
+                hum.WalkSpeed = ParseNumber(SpeedIn.Text, DEFAULT_SPEED_VAL)
+            end
+        end
+        if hrp and airWalkEnabled then
+            local part = EnsureAirPart()
+            airY = hrp.Position.Y - 3.5
+            part.CFrame = CFrame.new(hrp.Position.X, airY, hrp.Position.Z)
+            part.Parent = workspace
+        end
+        if hrp and flyEnabled and hum and hum.Health > 0 then
+            AttachFlyBodies(hrp)
+        end
+        if tpToolEnabled then
+            LP:WaitForChild("Backpack", 8)
+            EnsureTpTool()
+        end
+    end)
+end))
+
+-- ==========================================
+-- 11. CLEANUP / CLOSE
+-- ==========================================
+local function Kill()
+    if not alive then return end
+    alive = false
+    radarOn = false
+
+    -- Bersihkan Page 1
+    ClearEsp()
+    if EspFolder and EspFolder.Parent then
+        EspFolder:Destroy()
+    end
+
+    -- Bersihkan Page 2 & pulihkan karakter
+    if speedEnabled then
+        local _, hum = GetCharParts()
+        if hum then
+            pcall(function() hum.WalkSpeed = defaultWalkSpeed end)
+        end
+        speedEnabled = false
+    end
+    flyEnabled = false
+    DestroyFlyBodies()
+
+    airWalkEnabled = false
+    if airPart then
+        pcall(function() airPart:Destroy() end)
+        airPart = nil
+    end
+
+    tpToolEnabled = false
+    RemoveTpTool()
+
+    -- Putus seluruh koneksi event
+    for _, c in ipairs(uiConns) do
+        pcall(function() c:Disconnect() end)
+    end
+    table.clear(uiConns)
+
+    if SG and SG.Parent then
+        SG:Destroy()
+    end
+
+    env.CSSRadarKill = nil
+    env.CSSRefreshNow = nil
+end
+
+env.CSSRadarKill = Kill
+CloseBtn.MouseButton1Click:Connect(Kill)
+
+-- Berikan TP Tool langsung saat pertama execute (sesuai default ON)
+EnsureTpTool()
+
+-- Loop Auto-Refresh Radar Page 1
+task.spawn(function()
+    while alive do
+        if radarOn then
+            RefreshRadar()
+        end
+        task.wait(SCAN_INTERVAL)
+    end
+end)
