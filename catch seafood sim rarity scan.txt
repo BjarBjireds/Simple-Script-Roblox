@@ -1,0 +1,864 @@
+-- [[ CATCH SEAFOOD SIM - RARITY & DATABASE SCANNER V1 ]] --
+-- Terpisah dari SeafoodRadar v2 (tidak menghapus GUI utama).
+
+local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local CollectionService = game:GetService("CollectionService")
+local UIS = game:GetService("UserInputService")
+local LP = Players.LocalPlayer
+
+local env = (getgenv and getgenv()) or _G
+if env.CSSRarityScanKill then
+    pcall(env.CSSRarityScanKill)
+end
+
+-- ==========================================
+-- 1. KONFIGURASI & KEYWORD DETEKSI
+-- ==========================================
+local C = {
+    BG     = Color3.fromRGB(20, 22, 28),
+    Panel  = Color3.fromRGB(12, 14, 19),
+    Header = Color3.fromRGB(30, 34, 44),
+    Item   = Color3.fromRGB(36, 41, 52),
+    Acc    = Color3.fromRGB(0, 200, 255),
+    Txt    = Color3.fromRGB(238, 242, 248),
+    Sub    = Color3.fromRGB(160, 168, 182),
+    Ok     = Color3.fromRGB(80, 255, 130),
+    Warn   = Color3.fromRGB(255, 205, 85),
+    Bad    = Color3.fromRGB(255, 95, 95),
+    Myth   = Color3.fromRGB(255, 115, 155)
+}
+
+local MAX_LOGS = 260
+local PRIORITY_FISH = {
+    "aurora", "puffer", "celestial", "oarfish",
+    "pearl", "sunfish", "veil", "angelfish", "shrimp", "starfish"
+}
+
+local RARITY_WORDS = {
+    "common", "uncommon", "rare", "epic", "legendary", "legend",
+    "mythic", "mythical", "secret", "divine", "cosmic", "exotic",
+    "godly", "celestial", "ancient", "abyssal", "prismatic",
+    "transcendent", "limited", "special", "ultra", "omega"
+}
+
+local RARITY_FIELD_KEYS = {
+    rarity = true, tier = true, grade = true, rarities = true, tiers = true
+}
+
+local SKIP_MOD_WORDS = {
+    "controller", "service", "manager", "handler", "client", "server",
+    "effect", "vfx", "sfx", "sound", "audio", "anim", "camera", "input",
+    "network", "remote", "packet", "knit", "roact", "fusion", "react",
+    "promise", "signal", "trove", "janitor", "maid", "tween", "button",
+    "modal", "window", "toast", "popup", "notif", "shop", "store",
+    "gamepass", "monetiz", "analyt", "admin", "cmdr", "icon", "topbar",
+    "spring", "shake", "particle", "cutscene", "tutorial", "dialog",
+    "chat", "leaderboard", "loader", "bootstrap"
+}
+
+local WANT_MOD_WORDS = {
+    "creature", "fish", "seafood", "animal", "species", "ocean", "sea",
+    "rarity", "rarities", "tier", "tiers", "grade", "config", "data",
+    "catalog", "catalogue", "dex", "index", "database", "loot", "drop",
+    "spawn", "pool", "table", "info", "registry", "item", "entity",
+    "biome", "zone", "weight", "price", "value", "const", "enum",
+    "color", "colour", "setting", "stat", "catch", "collection", "pedia"
+}
+
+local alive = true
+local busy = false
+local isMin = false
+local uiConns = {}
+local logs = {}
+local logOrder = 0
+
+-- ==========================================
+-- 2. HELPER UMUM
+-- ==========================================
+local function SafeGuiParent()
+    local ok, g = pcall(function() return gethui and gethui() end)
+    if ok and g then return g end
+    local ok2 = pcall(function() return CoreGui.Name end)
+    return ok2 and CoreGui or LP:WaitForChild("PlayerGui")
+end
+
+local function SafeCopy(str)
+    local fn = setclipboard or toclipboard
+    if fn then return pcall(fn, str) end
+    return false
+end
+
+local function Mk(cls, par, props)
+    local o = Instance.new(cls)
+    if props then
+        for k, v in pairs(props) do o[k] = v end
+    end
+    o.Parent = par
+    return o
+end
+
+local function Corner(par, r)
+    return Mk("UICorner", par, { CornerRadius = UDim.new(0, r or 6) })
+end
+
+local function Trim(s)
+    return (tostring(s or ""):gsub("^%s*(.-)%s*$", "%1"))
+end
+
+local function ShortPath(obj)
+    local ok, full = pcall(function() return obj:GetFullName() end)
+    if not ok then return obj.Name end
+    local pgPre = "Players." .. LP.Name .. ".PlayerGui."
+    if full:sub(1, #pgPre) == pgPre then return "PlayerGui." .. full:sub(#pgPre + 1) end
+    local bpPre = "Players." .. LP.Name .. ".Backpack."
+    if full:sub(1, #bpPre) == bpPre then return "Backpack." .. full:sub(#bpPre + 1) end
+    local ch = LP.Character
+    if ch then
+        local chPre = ch:GetFullName() .. "."
+        if full:sub(1, #chPre) == chPre then return "Character." .. full:sub(#chPre + 1) end
+    end
+    return full
+end
+
+local function ColorStr(col)
+    local r = math.clamp(math.floor(col.R * 255 + 0.5), 0, 255)
+    local g = math.clamp(math.floor(col.G * 255 + 0.5), 0, 255)
+    local b = math.clamp(math.floor(col.B * 255 + 0.5), 0, 255)
+    return string.format("RGB(%d,%d,%d)", r, g, b)
+end
+
+local function FormatVal(v, depth)
+    depth = depth or 0
+    local t = typeof(v)
+    if t == "string" then
+        if #v > 42 then v = v:sub(1, 39) .. "..." end
+        return '"' .. v .. '"'
+    elseif t == "number" then
+        if v == math.floor(v) then return tostring(v) end
+        return string.format("%.3f", v)
+    elseif t == "boolean" then
+        return tostring(v)
+    elseif t == "Color3" then
+        return ColorStr(v)
+    elseif t == "EnumItem" or t == "Instance" then
+        return tostring(v)
+    elseif t == "table" then
+        if depth >= 2 then return "{...}" end
+        local parts, n = {}, 0
+        local ok = pcall(function()
+            for k, val in pairs(v) do
+                if type(val) ~= "function" then
+                    n = n + 1
+                    if n > 8 then
+                        parts[#parts + 1] = "..."
+                        break
+                    end
+                    if type(k) == "number" then
+                        parts[#parts + 1] = FormatVal(val, depth + 1)
+                    else
+                        parts[#parts + 1] = tostring(k) .. "=" .. FormatVal(val, depth + 1)
+                    end
+                end
+            end
+        end)
+        if not ok then return "{err}" end
+        return "{" .. table.concat(parts, ", ") .. "}"
+    end
+    return t .. "(" .. tostring(v) .. ")"
+end
+
+local function ContainsAny(strLower, list)
+    for _, w in ipairs(list) do
+        if strLower:find(w, 1, true) then
+            return w
+        end
+    end
+    return nil
+end
+
+local function IsRarityExact(strLower)
+    for _, w in ipairs(RARITY_WORDS) do
+        if strLower == w then return true end
+    end
+    return false
+end
+
+local function CountKeys(tbl)
+    local n = 0
+    local ok = pcall(function()
+        for _ in pairs(tbl) do
+            n = n + 1
+            if n >= 999 then break end
+        end
+    end)
+    return ok and n or 0
+end
+
+local function IsSkippedPath(mod)
+    local ok, full = pcall(function() return mod:GetFullName():lower() end)
+    if not ok then return true end
+    if full:find(".packages.", 1, true) or full:find("._index.", 1, true) or full:find(".node_modules.", 1, true) then
+        return true
+    end
+    local nm = mod.Name:lower()
+    if ContainsAny(nm, SKIP_MOD_WORDS) then return true end
+    if nm:match("^ui") or nm:match("ui$") or nm:match("^gui") or nm:match("gui$") or nm:match("^hud") or nm:match("hud$") then
+        return true
+    end
+    return false
+end
+
+local function IsCandidateModule(mod)
+    if IsSkippedPath(mod) then return false end
+    local nm = mod.Name:lower()
+    if ContainsAny(nm, WANT_MOD_WORDS) then return true end
+    local par = mod.Parent
+    if par and par ~= ReplicatedStorage then
+        local pn = par.Name:lower()
+        if ContainsAny(pn, WANT_MOD_WORDS) then return true end
+    end
+    return false
+end
+
+local function SafeRequire(mod)
+    local done, ok, res = false, false, nil
+    task.spawn(function()
+        ok, res = pcall(require, mod)
+        done = true
+    end)
+    local t0 = os.clock()
+    while not done and (os.clock() - t0) < 0.35 do
+        task.wait(0.02)
+    end
+    if not done then
+        return false, "TIMEOUT"
+    end
+    return ok, res
+end
+
+-- ==========================================
+-- 3. GUI RINGKAS (LANDSCAPE HP)
+-- ==========================================
+local SG = Mk("ScreenGui", SafeGuiParent(), {
+    Name = "IbanCSSRarityScan",
+    ResetOnSpawn = false,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+})
+
+local Main = Mk("Frame", SG, {
+    Size = UDim2.new(0, 470, 0, 215),
+    Position = UDim2.new(0.5, -235, 0, 52),
+    BackgroundColor3 = C.BG,
+    BorderSizePixel = 0,
+    Active = true,
+    ClipsDescendants = true
+})
+Corner(Main, 8)
+Mk("UIStroke", Main, { Color = C.Acc, Thickness = 1.5, Transparency = 0.35 })
+
+local Header = Mk("Frame", Main, {
+    Size = UDim2.new(1, 0, 0, 30),
+    BackgroundColor3 = C.Header,
+    BorderSizePixel = 0
+})
+
+Mk("TextLabel", Header, {
+    Size = UDim2.new(1, -66, 1, 0),
+    Position = UDim2.new(0, 10, 0, 0),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    TextSize = 11,
+    TextColor3 = C.Acc,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Text = "CSS Rarity Scanner (Tap baris = Copy 1 baris)"
+})
+
+local MinBtn = Mk("TextButton", Header, {
+    Size = UDim2.new(0, 28, 1, 0),
+    Position = UDim2.new(1, -58, 0, 0),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    TextSize = 18,
+    TextColor3 = C.Sub,
+    Text = "-"
+})
+
+local CloseBtn = Mk("TextButton", Header, {
+    Size = UDim2.new(0, 28, 1, 0),
+    Position = UDim2.new(1, -30, 0, 0),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    TextSize = 13,
+    TextColor3 = C.Bad,
+    Text = "X"
+})
+
+-- Drag Header (Touch & Mouse)
+do
+    local dragging, dragInput, dragStart, startPos
+    table.insert(uiConns, Header.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging, dragStart, startPos = true, i.Position, Main.Position
+            i.Changed:Connect(function()
+                if i.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end))
+    table.insert(uiConns, Header.InputChanged:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch then
+            dragInput = i
+        end
+    end))
+    table.insert(uiConns, UIS.InputChanged:Connect(function(i)
+        if i == dragInput and dragging then
+            local d = i.Position - dragStart
+            Main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end))
+end
+
+local Bar = Mk("Frame", Main, {
+    Size = UDim2.new(1, -12, 0, 26),
+    Position = UDim2.new(0, 6, 0, 35),
+    BackgroundTransparency = 1
+})
+Mk("UIListLayout", Bar, {
+    FillDirection = Enum.FillDirection.Horizontal,
+    Padding = UDim.new(0, 4),
+    VerticalAlignment = Enum.VerticalAlignment.Center
+})
+
+local function MakeBtn(txt, w, col)
+    local b = Mk("TextButton", Bar, {
+        Size = UDim2.new(0, w, 1, 0),
+        BackgroundColor3 = C.Item,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        TextColor3 = col or C.Txt,
+        Text = txt,
+        AutoButtonColor = false
+    })
+    Corner(b, 5)
+    return b
+end
+
+local DataBtn  = MakeBtn("Scan Data",  94, C.Acc)
+local ModBtn   = MakeBtn("Scan Modul", 98, C.Warn)
+local GuiBtn   = MakeBtn("Scan Index", 94, C.Myth)
+local CopyBtn  = MakeBtn("Copy All",   84, C.Ok)
+local ClearBtn = MakeBtn("Clear",      72, C.Bad)
+
+local Scroll = Mk("ScrollingFrame", Main, {
+    Size = UDim2.new(1, -12, 1, -72),
+    Position = UDim2.new(0, 6, 0, 66),
+    BackgroundColor3 = C.Panel,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 4,
+    ScrollBarImageColor3 = C.Acc,
+    CanvasSize = UDim2.new(0, 0, 0, 0)
+})
+Corner(Scroll, 6)
+Mk("UIPadding", Scroll, {
+    PaddingTop = UDim.new(0, 4),
+    PaddingBottom = UDim.new(0, 4),
+    PaddingLeft = UDim.new(0, 4),
+    PaddingRight = UDim.new(0, 6)
+})
+local ListLayout = Mk("UIListLayout", Scroll, {
+    Padding = UDim.new(0, 2),
+    SortOrder = Enum.SortOrder.LayoutOrder
+})
+table.insert(uiConns, ListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    Scroll.CanvasSize = UDim2.new(0, 0, 0, ListLayout.AbsoluteContentSize.Y + 8)
+end))
+
+local function ClearLogs()
+    table.clear(logs)
+    for _, c in ipairs(Scroll:GetChildren()) do
+        if c:IsA("TextButton") then c:Destroy() end
+    end
+end
+
+local function AddLog(text, col)
+    logOrder = logOrder + 1
+    logs[#logs + 1] = text
+    if #logs > MAX_LOGS then
+        table.remove(logs, 1)
+        local old = Scroll:FindFirstChildWhichIsA("TextButton")
+        if old then old:Destroy() end
+    end
+    local r = Mk("TextButton", Scroll, {
+        LayoutOrder = logOrder,
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundColor3 = C.BG,
+        BackgroundTransparency = 0.2,
+        BorderSizePixel = 0,
+        Font = Enum.Font.Code,
+        TextSize = 10,
+        TextColor3 = col or C.Txt,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Top,
+        TextWrapped = true,
+        RichText = false,
+        Text = text
+    })
+    r.MouseButton1Click:Connect(function()
+        if SafeCopy(text) then
+            local orig = r.TextColor3
+            r.TextColor3 = C.Ok
+            task.delay(0.35, function()
+                if r and r.Parent then r.TextColor3 = orig end
+            end)
+        end
+    end)
+end
+
+-- ==========================================
+-- 4. FITUR 1: SCAN DATA (100% AMAN, TANPA REQUIRE)
+-- ==========================================
+local function DumpInstanceProps(obj, prefix)
+    local attrs = {}
+    local okA, rawA = pcall(function() return obj:GetAttributes() end)
+    if okA and rawA then
+        for k, v in pairs(rawA) do
+            attrs[#attrs + 1] = k .. "=" .. FormatVal(v, 0)
+        end
+    end
+    if #attrs > 0 then
+        table.sort(attrs)
+        AddLog(prefix .. "Attrs: " .. table.concat(attrs, ", "), C.Ok)
+    end
+
+    local okT, tags = pcall(function() return CollectionService:GetTags(obj) end)
+    if okT and tags and #tags > 0 then
+        AddLog(prefix .. "Tags: " .. table.concat(tags, ", "), C.Warn)
+    end
+
+    local vals, bbs, configs = {}, {}, {}
+    for _, d in ipairs(obj:GetDescendants()) do
+        if d:IsA("ValueBase") then
+            local okV, val = pcall(function() return d.Value end)
+            if okV and #vals < 12 then
+                vals[#vals + 1] = d.Name .. "(" .. d.ClassName:gsub("Value", "") .. ")=" .. FormatVal(val, 0)
+            end
+        elseif d:IsA("TextLabel") and d:FindFirstAncestorWhichIsA("BillboardGui") then
+            local t = Trim(d.Text)
+            if t ~= "" and #bbs < 6 then
+                bbs[#bbs + 1] = d.Name .. '="' .. t:sub(1, 24) .. '" ' .. ColorStr(d.TextColor3)
+            end
+        elseif d:IsA("Configuration") and #configs < 3 then
+            local okCA, ca = pcall(function() return d:GetAttributes() end)
+            if okCA and ca then
+                local cp = {}
+                for k, v in pairs(ca) do cp[#cp + 1] = k .. "=" .. FormatVal(v, 0) end
+                if #cp > 0 then configs[#configs + 1] = d.Name .. "{" .. table.concat(cp, ", ") .. "}" end
+            end
+        elseif d:IsA("BasePart") then
+            local okPA, pa = pcall(function() return d:GetAttributes() end)
+            if okPA and pa then
+                local pp = {}
+                for k, v in pairs(pa) do pp[#pp + 1] = k .. "=" .. FormatVal(v, 0) end
+                if #pp > 0 and #configs < 4 then
+                    configs[#configs + 1] = d.Name .. "Attrs{" .. table.concat(pp, ", ") .. "}"
+                end
+            end
+        end
+    end
+
+    if #vals > 0 then AddLog(prefix .. "Values: " .. table.concat(vals, ", "), C.Ok) end
+    if #configs > 0 then AddLog(prefix .. "SubAttrs: " .. table.concat(configs, " | "), C.Ok) end
+    if #bbs > 0 then AddLog(prefix .. "Billboard: " .. table.concat(bbs, " | "), C.Acc) end
+
+    if #attrs == 0 and (not tags or #tags == 0) and #vals == 0 and #configs == 0 and #bbs == 0 then
+        AddLog(prefix .. "(Tidak ada Attr/Tag/Value/Billboard)", C.Sub)
+    end
+end
+
+local function ScanData()
+    ClearLogs()
+    AddLog("=== 1. WORKSPACE.CREATURES ===", C.Acc)
+    local folder = workspace:FindFirstChild("Creatures") or workspace:FindFirstChild("Creatures", true)
+    if not folder then
+        AddLog("Folder Creatures tidak ketemu!", C.Bad)
+    else
+        local subFolders, unique = {}, {}
+        local seenName = {}
+        local function gather(parent)
+            for _, ch in ipairs(parent:GetChildren()) do
+                if ch:IsA("Folder") then
+                    subFolders[#subFolders + 1] = ch.Name
+                    gather(ch)
+                elseif ch:IsA("Model") or ch:IsA("BasePart") then
+                    local nm = ch.Name:gsub("[%s_]+#?%d+$", "")
+                    if not seenName[nm] then
+                        seenName[nm] = true
+                        unique[#unique + 1] = { name = nm, obj = ch }
+                    end
+                end
+            end
+        end
+        gather(folder)
+
+        if #subFolders > 0 then
+            AddLog("SubFolders: " .. table.concat(subFolders, ", "), C.Warn)
+        end
+
+        local okFA, fa = pcall(function() return folder:GetAttributes() end)
+        if okFA and fa and next(fa) then
+            local parts = {}
+            for k, v in pairs(fa) do parts[#parts + 1] = k .. "=" .. FormatVal(v, 0) end
+            AddLog("Folder Attrs: " .. table.concat(parts, ", "), C.Ok)
+        end
+
+        -- Urutkan: ikan prioritas dari screenshot di atas dulu
+        table.sort(unique, function(a, b)
+            local pa = ContainsAny(a.name:lower(), PRIORITY_FISH) ~= nil
+            local pb = ContainsAny(b.name:lower(), PRIORITY_FISH) ~= nil
+            if pa ~= pb then return pa end
+            return a.name:lower() < b.name:lower()
+        end)
+
+        local limit = math.min(6, #unique)
+        AddLog("Total jenis terdeteksi: " .. #unique .. " (cek " .. limit .. " sampel)", C.Sub)
+        for i = 1, limit do
+            local entry = unique[i]
+            AddLog("• " .. entry.name .. " [" .. entry.obj.ClassName .. "] | " .. ShortPath(entry.obj), C.Warn)
+            DumpInstanceProps(entry.obj, "   ")
+        end
+    end
+
+    -- Tool ikan yang tertangkap di Backpack & Character
+    AddLog("=== 2. TOOL IKAN (BACKPACK & CHAR) ===", C.Acc)
+    local tools, seenTool = {}, {}
+    local function addToolsFrom(container)
+        if not container then return end
+        for _, t in ipairs(container:GetChildren()) do
+            if t:IsA("Tool") and not t.Name:lower():find("tong", 1, true) and t.Name ~= "TP Tool" then
+                local key = t.Name:gsub("%d+%.?%d*%s*kg", ""):gsub("%$%d+", "")
+                if not seenTool[key] and #tools < 5 then
+                    seenTool[key] = true
+                    tools[#tools + 1] = t
+                end
+            end
+        end
+    end
+    addToolsFrom(LP.Character)
+    addToolsFrom(LP:FindFirstChild("Backpack"))
+
+    if #tools == 0 then
+        AddLog("(Tidak ada Tool ikan selain tongs)", C.Sub)
+    else
+        for _, t in ipairs(tools) do
+            AddLog("• " .. t.Name .. " | " .. ShortPath(t), C.Warn)
+            DumpInstanceProps(t, "   ")
+        end
+    end
+
+    -- List Folder & ModuleScript di ReplicatedStorage (tanpa require)
+    AddLog("=== 3. REPLICATEDSTORAGE STRUCTURE ===", C.Acc)
+    local top = {}
+    for _, ch in ipairs(ReplicatedStorage:GetChildren()) do
+        top[#top + 1] = ch.Name .. "[" .. ch.ClassName:sub(1, 3) .. "]"
+    end
+    AddLog("Root: " .. table.concat(top, ", "), C.Sub)
+
+    local mods = {}
+    for _, d in ipairs(ReplicatedStorage:GetDescendants()) do
+        if d:IsA("ModuleScript") and not IsSkippedPath(d) then
+            mods[#mods + 1] = d
+        end
+    end
+    table.sort(mods, function(a, b)
+        local wa = IsCandidateModule(a)
+        local wb = IsCandidateModule(b)
+        if wa ~= wb then return wa end
+        return a:GetFullName():lower() < b:GetFullName():lower()
+    end)
+
+    AddLog("ModuleScript kandidat (" .. #mods .. " non-skip, tampil 35):", C.Sub)
+    for i = 1, math.min(35, #mods) do
+        local m = mods[i]
+        local mark = IsCandidateModule(m) and "★ " or "  "
+        AddLog(mark .. m:GetFullName(), IsCandidateModule(m) and C.Ok or C.Txt)
+    end
+end
+
+-- ==========================================
+-- 5. FITUR 2: SCAN MODUL (PROBED REQUIRE DI REPLICATEDSTORAGE)
+-- ==========================================
+local function ProbeModuleTable(rootTbl)
+    local seen = {}
+    local budget = 0
+    local MAX_NODES = 2500
+
+    local rarityKeyCount = 0
+    local rarityFieldSet, rarityFieldList = {}, {}
+    local hitWordsSet, hitWordsList = {}, {}
+    local samples = {}
+    local sampleCount = 0
+    local subPaths = {}
+
+    local function addRarityVal(v)
+        if type(v) == "string" and #v > 0 and #v <= 24 then
+            if not rarityFieldSet[v] then
+                rarityFieldSet[v] = true
+                if #rarityFieldList < 25 then
+                    rarityFieldList[#rarityFieldList + 1] = v
+                end
+            end
+        end
+    end
+
+    local function addHitWord(w)
+        if w and not hitWordsSet[w] then
+            hitWordsSet[w] = true
+            if #hitWordsList < 10 then
+                hitWordsList[#hitWordsList + 1] = w
+            end
+        end
+    end
+
+    local function walk(tbl, path, depth)
+        if depth > 4 or budget >= MAX_NODES or seen[tbl] then return end
+        seen[tbl] = true
+
+        local ok = pcall(function()
+            for k, v in pairs(tbl) do
+                budget = budget + 1
+                if budget > MAX_NODES then break end
+
+                local ks = tostring(k)
+                local kl = ks:lower()
+                local vt = type(v)
+
+                if IsRarityExact(kl) then
+                    rarityKeyCount = rarityKeyCount + 1
+                    addHitWord("key:" .. kl)
+                end
+
+                local fishHit = ContainsAny(kl, PRIORITY_FISH)
+                if fishHit then
+                    addHitWord("fish:" .. fishHit)
+                end
+
+                if RARITY_FIELD_KEYS[kl] then
+                    if vt == "string" then
+                        addRarityVal(v)
+                        addHitWord("field:" .. kl)
+                        if #subPaths < 4 then
+                            local parentPath = path:gsub("%.[^%.]+$", "")
+                            subPaths[#subPaths + 1] = parentPath
+                        end
+                        if sampleCount < 4 then
+                            sampleCount = sampleCount + 1
+                            samples[#samples + 1] = path .. " -> " .. FormatVal(tbl, 0)
+                        end
+                    elseif vt == "table" then
+                        if #subPaths < 4 then subPaths[#subPaths + 1] = path .. "." .. ks end
+                        addHitWord("tbl:" .. kl)
+                    end
+                elseif vt == "string" then
+                    local vl = v:lower()
+                    if IsRarityExact(vl) then
+                        addHitWord("val:" .. vl)
+                    end
+                elseif vt == "table" and depth < 4 then
+                    walk(v, path .. "." .. ks, depth + 1)
+                end
+            end
+        end)
+        return ok
+    end
+
+    walk(rootTbl, "root", 0)
+
+    local score = (#rarityFieldList * 4) + (rarityKeyCount * 2) + (#hitWordsList)
+    if score == 0 then return nil end
+
+    -- Dedup subPaths
+    local uniqSub, seenSub = {}, {}
+    for _, sp in ipairs(subPaths) do
+        if not seenSub[sp] then
+            seenSub[sp] = true
+            uniqSub[#uniqSub + 1] = sp
+        end
+    end
+
+    return {
+        score = score,
+        keys = CountKeys(rootTbl),
+        rarities = rarityFieldList,
+        hits = hitWordsList,
+        samples = samples,
+        subPaths = uniqSub,
+        rarityKeyCount = rarityKeyCount
+    }
+end
+
+local function ScanModules()
+    if busy then return end
+    busy = true
+    ClearLogs()
+    AddLog("=== SCAN MODUL CONFIG/DATABASE ===", C.Acc)
+
+    task.spawn(function()
+        local candidates = {}
+        for _, d in ipairs(ReplicatedStorage:GetDescendants()) do
+            if d:IsA("ModuleScript") and IsCandidateModule(d) then
+                candidates[#candidates + 1] = d
+            end
+        end
+        table.sort(candidates, function(a, b)
+            return a:GetFullName():lower() < b:GetFullName():lower()
+        end)
+
+        AddLog("Kandidat dicek: " .. #candidates .. " modul (aman, skip service/controller)", C.Sub)
+        local hits, failed = {}, 0
+
+        for i, mod in ipairs(candidates) do
+            if not alive then break end
+            ModBtn.Text = i .. "/" .. #candidates
+            local ok, res = SafeRequire(mod)
+            if ok and type(res) == "table" then
+                local info = ProbeModuleTable(res)
+                if info then
+                    info.path = mod:GetFullName()
+                    info.tbl = res
+                    hits[#hits + 1] = info
+                end
+            elseif not ok then
+                failed = failed + 1
+            end
+            if i % 5 == 0 then task.wait() end
+        end
+
+        ModBtn.Text = "Scan Modul"
+        busy = false
+
+        table.sort(hits, function(a, b)
+            if a.score ~= b.score then return a.score > b.score end
+            return a.path < b.path
+        end)
+
+        AddLog("Hasil cocok: " .. #hits .. " | Gagal/Timeout: " .. failed, (#hits > 0) and C.Ok or C.Warn)
+
+        for i = 1, math.min(12, #hits) do
+            local h = hits[i]
+            AddLog("--------------------------------", C.Sub)
+            AddLog("[HIT #" .. i .. " | score=" .. h.score .. " | keys=" .. h.keys .. "] " .. h.path, C.Ok)
+            if #h.rarities > 0 then
+                AddLog("  Rarity vals: " .. table.concat(h.rarities, ", "), C.Warn)
+            end
+            if #h.hits > 0 then
+                AddLog("  Match: " .. table.concat(h.hits, ", "), C.Sub)
+            end
+            if #h.samples > 0 then
+                for _, sp in ipairs(h.samples) do
+                    AddLog("  Sample: " .. sp, C.Txt)
+                end
+            elseif h.rarityKeyCount >= 2 then
+                -- Kemungkinan tabel daftar Rarity/Tier itu sendiri
+                local shown = 0
+                for k, v in pairs(h.tbl) do
+                    shown = shown + 1
+                    if shown > 8 then break end
+                    AddLog("  Entry[" .. tostring(k) .. "] = " .. FormatVal(v, 0), C.Txt)
+                end
+            end
+        end
+
+        if #hits == 0 then
+            AddLog("Belum ada modul cocok. Coba pencet [Scan Data] dulu untuk lihat nama modul aslinya!", C.Warn)
+        end
+    end)
+end
+
+-- ==========================================
+-- 6. FITUR 3: SCAN INDEX / CAUGHT UI DI PLAYERGUI
+-- ==========================================
+local function ScanGuiIndex()
+    ClearLogs()
+    AddLog("=== SCAN PLAYERGUI (RARITY / IKAN) ===", C.Acc)
+    local pg = LP:FindFirstChild("PlayerGui")
+    if not pg then
+        AddLog("PlayerGui tidak ketemu!", C.Bad)
+        return
+    end
+
+    local found = {}
+    for _, d in ipairs(pg:GetDescendants()) do
+        if not d:IsDescendantOf(SG) and (d:IsA("TextLabel") or d:IsA("TextButton")) then
+            local ok, raw = pcall(function() return d.Text end)
+            if ok then
+                local txt = Trim(raw)
+                local low = txt:lower()
+                if txt ~= "" and #txt <= 45 then
+                    local isRar = IsRarityExact(low)
+                    local isFish = (ContainsAny(low, PRIORITY_FISH) ~= nil)
+                    local isCaught = (low:find("caught", 1, true) ~= nil)
+                    if isRar or isFish or isCaught then
+                        found[#found + 1] = {
+                            prio = isRar and 1 or (isCaught and 2 or 3),
+                            line = "[" .. (d.Visible and "V" or "H") .. "] \"" .. txt .. "\" " .. ColorStr(d.TextColor3) .. " | " .. ShortPath(d)
+                        }
+                    end
+                end
+            end
+        end
+    end
+
+    table.sort(found, function(a, b)
+        if a.prio ~= b.prio then return a.prio < b.prio end
+        return a.line < b.line
+    end)
+
+    AddLog("Ditemukan: " .. #found .. " label (tampil maks 45)", (#found > 0) and C.Ok or C.Warn)
+    for i = 1, math.min(45, #found) do
+        AddLog(found[i].line, (found[i].prio == 1) and C.Myth or C.Txt)
+    end
+end
+
+-- ==========================================
+-- 7. TOMBOL & CLEANUP
+-- ==========================================
+DataBtn.MouseButton1Click:Connect(ScanData)
+ModBtn.MouseButton1Click:Connect(ScanModules)
+GuiBtn.MouseButton1Click:Connect(ScanGuiIndex)
+ClearBtn.MouseButton1Click:Connect(ClearLogs)
+
+CopyBtn.MouseButton1Click:Connect(function()
+    if #logs == 0 then return end
+    CopyBtn.Text = SafeCopy(table.concat(logs, "\n")) and "Copied!" or "NoClip"
+    task.delay(0.8, function()
+        if alive and CopyBtn.Parent then CopyBtn.Text = "Copy All" end
+    end)
+end)
+
+MinBtn.MouseButton1Click:Connect(function()
+    isMin = not isMin
+    Bar.Visible = not isMin
+    Scroll.Visible = not isMin
+    Main.Size = isMin and UDim2.new(0, 210, 0, 30) or UDim2.new(0, 470, 0, 215)
+    MinBtn.Text = isMin and "+" or "-"
+end)
+
+local function Kill()
+    if not alive then return end
+    alive = false
+    for _, c in ipairs(uiConns) do pcall(function() c:Disconnect() end) end
+    table.clear(uiConns)
+    if SG and SG.Parent then SG:Destroy() end
+    env.CSSRarityScanKill = nil
+end
+env.CSSRarityScanKill = Kill
+CloseBtn.MouseButton1Click:Connect(Kill)
+
+AddLog("Siap! Jalankan sambil berada di laut + bawa beberapa ikan di tas:", C.Acc)
+AddLog("1) Pencet [Scan Data]  -> cek Attr/Tag/Value di Creatures & Tool tas", C.Txt)
+AddLog("2) Pencet [Copy All]   -> kirim ke Gemini", C.Ok)
+AddLog("3) Pencet [Scan Modul] -> cari tabel database rarity di ReplicatedStorage", C.Warn)
+AddLog("4) Pencet [Copy All]   -> kirim lagi hasilnya (opsional [Scan Index])", C.Ok)
