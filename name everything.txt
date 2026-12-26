@@ -1,0 +1,810 @@
+-- [[ NAME EVERYTHING - HELPER V1 (RAW GITHUB + AUTO TYPE + CEKLIS + MINIMIZE) ]] --
+-- Path Title   : PlayerGui.CategoryGameUI.Title
+-- Path Keyboard: PlayerGui.CategoryGameUI.Keyboard.Letters.Row1..Row4
+
+local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
+local UIS = game:GetService("UserInputService")
+local LP = Players.LocalPlayer
+
+-- Bersihkan instance lama jika re-execute
+local env = (getgenv and getgenv()) or _G
+if env.NEHelperKill then
+    pcall(env.NEHelperKill)
+end
+
+-- ==========================================
+-- 1. KONFIGURASI UTAMA
+-- ==========================================
+local RAW_URL     = "https://raw.githubusercontent.com/BjarBjireds/Simple-Script-Roblox/refs/heads/main/Dict%20Name%20Everything.txt"
+local TYPE_DELAY  = 0.025 -- jeda antar huruf (detik); naikkan ke 0.04-0.05 kalau ada huruf kelewat
+local ENTER_DELAY = 0.05  -- jeda sebelum tekan Enter
+
+local C = {
+    BG     = Color3.fromRGB(20, 22, 28),
+    Panel  = Color3.fromRGB(14, 16, 22),
+    Header = Color3.fromRGB(28, 31, 40),
+    Item   = Color3.fromRGB(34, 38, 48),
+    Hover  = Color3.fromRGB(48, 54, 68),
+    OnBG   = Color3.fromRGB(26, 64, 44),
+    Active = Color3.fromRGB(22, 72, 128),
+    Acc    = Color3.fromRGB(0, 200, 255),
+    Txt    = Color3.fromRGB(240, 244, 250),
+    Sub    = Color3.fromRGB(160, 168, 182),
+    Ok     = Color3.fromRGB(80, 255, 130),
+    Warn   = Color3.fromRGB(255, 205, 85),
+    Bad    = Color3.fromRGB(255, 95, 95)
+}
+
+local camInit = workspace.CurrentCamera
+local vpY = camInit and camInit.ViewportSize.Y or 390
+local WIN_W = 248
+local WIN_H = math.floor(math.clamp(vpY - 70, 240, 320))
+local HDR_H = 30
+
+-- ==========================================
+-- 2. STATE GLOBAL
+-- ==========================================
+local alive = true
+local isMin = false
+local isTyping = false
+
+local WORD_BANK = {}      -- [CategoryName] = { "word1", ... }
+local catLookup = {}      -- [normalizedKey] = CategoryName
+local usedWords = {}      -- [CategoryName] = { [wordLower] = true }
+local shuffledCache = {}  -- [CategoryName] = { ...shuffled words... }
+
+local currentCategory = nil
+local sortMode = "random" -- "random" | "short" | "long"
+local shownWords = {}     -- index baris -> word string
+local rowPool = {}        -- pool TextButton agar ringan di HP
+local dbLoaded = false
+
+local uiConns = {}
+local titleConn = nil
+local lastTitleObj = nil
+
+-- ==========================================
+-- 3. HELPER UMUM
+-- ==========================================
+local function SafeGuiParent()
+    local ok, g = pcall(function() return gethui and gethui() end)
+    if ok and g then return g end
+    local ok2 = pcall(function() return CoreGui.Name end)
+    return ok2 and CoreGui or LP:WaitForChild("PlayerGui")
+end
+
+local function Mk(cls, par, props)
+    local o = Instance.new(cls)
+    if props then
+        for k, v in pairs(props) do o[k] = v end
+    end
+    o.Parent = par
+    return o
+end
+
+local function Corner(par, r)
+    return Mk("UICorner", par, { CornerRadius = UDim.new(0, r or 6) })
+end
+
+local function Stroke(par, col, thick, trans)
+    return Mk("UIStroke", par, {
+        Color = col or C.Acc,
+        Thickness = thick or 1,
+        Transparency = trans or 0.45
+    })
+end
+
+local function Trim(s)
+    return (tostring(s or ""):gsub("^%s*(.-)%s*$", "%1"))
+end
+
+local function StripRichText(s)
+    return Trim(tostring(s or ""):gsub("<[^>]->", ""))
+end
+
+local function NormCat(raw)
+    local s = StripRichText(raw):lower()
+    s = s:gsub("^category%s*:%s*", "")
+    s = s:gsub("^theme%s*:%s*", "")
+    s = s:gsub("&", " and ")
+    s = s:gsub("%s+", " ")
+    return Trim(s)
+end
+
+local function ShuffleCopy(list)
+    local out = {}
+    for i = 1, #list do out[i] = list[i] end
+    for i = #out, 2, -1 do
+        local j = math.random(1, i)
+        out[i], out[j] = out[j], out[i]
+    end
+    return out
+end
+
+-- ==========================================
+-- 4. DETEKSI KEYBOARD & AUTO TYPE
+-- ==========================================
+local function GetCategoryUI()
+    local pg = LP:FindFirstChild("PlayerGui")
+    return pg and pg:FindFirstChild("CategoryGameUI") or nil
+end
+
+local function GetTitleObj()
+    local ui = GetCategoryUI()
+    local t = ui and ui:FindFirstChild("Title") or nil
+    if t and (t:IsA("TextLabel") or t:IsA("TextBox")) then
+        return t
+    end
+    return nil
+end
+
+local function GetLettersFrame()
+    local ui = GetCategoryUI()
+    local kb = ui and ui:FindFirstChild("Keyboard") or nil
+    return kb and kb:FindFirstChild("Letters") or nil
+end
+
+local function BuildKeyMap()
+    local map = {}
+    local letters = GetLettersFrame()
+    if not letters then return map, 0 end
+
+    local count = 0
+    for _, rowName in ipairs({ "Row1", "Row2", "Row3", "Row4" }) do
+        local row = letters:FindFirstChild(rowName)
+        if row then
+            for _, child in ipairs(row:GetChildren()) do
+                if child:IsA("GuiButton") then
+                    local nm = child.Name:lower()
+                    if nm == "space" then
+                        map[" "] = child
+                        count = count + 1
+                    elseif nm == "enter" then
+                        map["ENTER"] = child
+                        count = count + 1
+                    elseif nm == "backspace" then
+                        map["BACKSPACE"] = child
+                    elseif #nm == 1 and nm:match("%a") then
+                        map[nm] = child
+                        count = count + 1
+                    else
+                        -- Cadangan: baca teks dari Face > Label
+                        local face = child:FindFirstChild("Face")
+                        local lbl = face and face:FindFirstChild("Label")
+                        if lbl and lbl:IsA("TextLabel") then
+                            local txt = Trim(lbl.Text):lower()
+                            if txt == "space" then
+                                map[" "] = child
+                                count = count + 1
+                            elseif txt == "enter" then
+                                map["ENTER"] = child
+                                count = count + 1
+                            elseif #txt == 1 and txt:match("%a") then
+                                map[txt] = child
+                                count = count + 1
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return map, count
+end
+
+-- Trigger hanya signal yang benar-benar terhubung (anti huruf dobel)
+local function FireSignalSafe(sig, ...)
+    local args = { ... }
+    if type(getconnections) ~= "function" then return false end
+    local ok, conns = pcall(getconnections, sig)
+    if not (ok and type(conns) == "table" and #conns > 0) then
+        return false
+    end
+    local firedAny = false
+    for _, conn in ipairs(conns) do
+        local fired = false
+        if type(conn.Fire) == "function" then
+            fired = pcall(conn.Fire, conn, table.unpack(args))
+        end
+        if not fired and type(conn.Function) == "function" then
+            fired = pcall(conn.Function, table.unpack(args))
+        end
+        if fired then firedAny = true end
+    end
+    return firedAny
+end
+
+local function PressGuiButton(btn)
+    if not (btn and btn.Parent) then return false end
+
+    if type(getconnections) == "function" then
+        if FireSignalSafe(btn.MouseButton1Click) then return true end
+        if FireSignalSafe(btn.Activated) then return true end
+        if FireSignalSafe(btn.MouseButton1Down) then
+            FireSignalSafe(btn.MouseButton1Up)
+            return true
+        end
+        local fakeDown = {
+            UserInputType = Enum.UserInputType.MouseButton1,
+            UserInputState = Enum.UserInputState.Begin,
+            Position = Vector3.zero
+        }
+        if FireSignalSafe(btn.InputBegan, fakeDown) then
+            local fakeUp = {
+                UserInputType = Enum.UserInputType.MouseButton1,
+                UserInputState = Enum.UserInputState.End,
+                Position = Vector3.zero
+            }
+            FireSignalSafe(btn.InputEnded, fakeUp)
+            return true
+        end
+    end
+
+    if type(firesignal) == "function" then
+        local ok = pcall(firesignal, btn.MouseButton1Click)
+        if ok then return true end
+        ok = pcall(firesignal, btn.Activated)
+        if ok then return true end
+    end
+
+    return false
+end
+
+-- ==========================================
+-- 5. BUILD GUI UTAMA
+-- ==========================================
+local SG = Mk("ScreenGui", SafeGuiParent(), {
+    Name = "IbanNEHelper",
+    ResetOnSpawn = false,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+})
+
+local Main = Mk("Frame", SG, {
+    Size = UDim2.new(0, WIN_W, 0, WIN_H),
+    Position = UDim2.new(0, 10, 0, 48),
+    BackgroundColor3 = C.BG,
+    BorderSizePixel = 0,
+    Active = true,
+    ClipsDescendants = true
+})
+Corner(Main, 9)
+Stroke(Main, C.Acc, 1.5, 0.4)
+
+local Header = Mk("Frame", Main, {
+    Size = UDim2.new(1, 0, 0, HDR_H),
+    BackgroundColor3 = C.Header,
+    BorderSizePixel = 0
+})
+
+Mk("TextLabel", Header, {
+    Size = UDim2.new(1, -64, 1, 0),
+    Position = UDim2.new(0, 10, 0, 0),
+    BackgroundTransparency = 1,
+    RichText = true,
+    Font = Enum.Font.GothamBold,
+    TextSize = 11,
+    TextColor3 = C.Txt,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Text = "Name<font color=\"rgb(0,200,255)\">Helper</font> v1"
+})
+
+local MinBtn = Mk("TextButton", Header, {
+    Size = UDim2.new(0, 28, 1, 0),
+    Position = UDim2.new(1, -56, 0, 0),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    TextSize = 18,
+    TextColor3 = C.Sub,
+    Text = "-"
+})
+
+local CloseBtn = Mk("TextButton", Header, {
+    Size = UDim2.new(0, 28, 1, 0),
+    Position = UDim2.new(1, -28, 0, 0),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    TextSize = 12,
+    TextColor3 = C.Bad,
+    Text = "X"
+})
+
+-- Drag Header (Support Touch HP & Mouse PC)
+do
+    local dragging, dragInput, dragStart, startPos
+    table.insert(uiConns, Header.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = i.Position
+            startPos = Main.Position
+            i.Changed:Connect(function()
+                if i.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end))
+    table.insert(uiConns, Header.InputChanged:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch then
+            dragInput = i
+        end
+    end))
+    table.insert(uiConns, UIS.InputChanged:Connect(function(i)
+        if i == dragInput and dragging then
+            local d = i.Position - dragStart
+            Main.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + d.X,
+                startPos.Y.Scale, startPos.Y.Offset + d.Y
+            )
+        end
+    end))
+end
+
+local Body = Mk("Frame", Main, {
+    Size = UDim2.new(1, -12, 1, -(HDR_H + 8)),
+    Position = UDim2.new(0, 6, 0, HDR_H + 4),
+    BackgroundTransparency = 1
+})
+
+-- Baris info kategori aktif + Reset ceklis
+local CatLbl = Mk("TextLabel", Body, {
+    Size = UDim2.new(1, -56, 0, 18),
+    Position = UDim2.new(0, 2, 0, 0),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    TextSize = 11,
+    TextColor3 = C.Warn,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextTruncate = Enum.TextTruncate.AtEnd,
+    Text = "Kategori: -"
+})
+
+local ResetBtn = Mk("TextButton", Body, {
+    Size = UDim2.new(0, 50, 0, 18),
+    Position = UDim2.new(1, -50, 0, 0),
+    BackgroundColor3 = C.Item,
+    BorderSizePixel = 0,
+    Font = Enum.Font.GothamBold,
+    TextSize = 9,
+    TextColor3 = C.Sub,
+    Text = "Reset ✓",
+    AutoButtonColor = false
+})
+Corner(ResetBtn, 4)
+
+-- Baris 3 tombol Sort: Random | Pendek | Panjang
+local SortRow = Mk("Frame", Body, {
+    Size = UDim2.new(1, 0, 0, 24),
+    Position = UDim2.new(0, 0, 0, 22),
+    BackgroundTransparency = 1
+})
+
+local function MakeSortBtn(txt, xScale, widthScale)
+    local b = Mk("TextButton", SortRow, {
+        Size = UDim2.new(widthScale, -2, 1, 0),
+        Position = UDim2.new(xScale, 1, 0, 0),
+        BackgroundColor3 = C.Item,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        TextSize = 10,
+        TextColor3 = C.Sub,
+        Text = txt,
+        AutoButtonColor = false
+    })
+    Corner(b, 5)
+    return b
+end
+
+local SortRandBtn  = MakeSortBtn("Random",  0,   1/3)
+local SortShortBtn = MakeSortBtn("Pendek",  1/3, 1/3)
+local SortLongBtn  = MakeSortBtn("Panjang", 2/3, 1/3)
+
+-- Baris status & counter ceklis
+local StatusLbl = Mk("TextLabel", Body, {
+    Size = UDim2.new(1, -52, 0, 14),
+    Position = UDim2.new(0, 2, 0, 49),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham,
+    TextSize = 9,
+    TextColor3 = C.Sub,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextTruncate = Enum.TextTruncate.AtEnd,
+    Text = "Memuat bank kata dari GitHub..."
+})
+
+local CountLbl = Mk("TextLabel", Body, {
+    Size = UDim2.new(0, 50, 0, 14),
+    Position = UDim2.new(1, -50, 0, 49),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    TextSize = 9,
+    TextColor3 = C.Ok,
+    TextXAlignment = Enum.TextXAlignment.Right,
+    Text = "0/0 ✓"
+})
+
+local WordScroll = Mk("ScrollingFrame", Body, {
+    Size = UDim2.new(1, 0, 1, -66),
+    Position = UDim2.new(0, 0, 0, 66),
+    BackgroundColor3 = C.Panel,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 4,
+    ScrollBarImageColor3 = C.Acc,
+    CanvasSize = UDim2.new(0, 0, 0, 0)
+})
+Corner(WordScroll, 6)
+Mk("UIPadding", WordScroll, {
+    PaddingTop = UDim.new(0, 4),
+    PaddingBottom = UDim.new(0, 4),
+    PaddingLeft = UDim.new(0, 4),
+    PaddingRight = UDim.new(0, 6)
+})
+local WordLayout = Mk("UIListLayout", WordScroll, {
+    Padding = UDim.new(0, 3),
+    SortOrder = Enum.SortOrder.LayoutOrder
+})
+
+table.insert(uiConns, WordLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    WordScroll.CanvasSize = UDim2.new(0, 0, 0, WordLayout.AbsoluteContentSize.Y + 8)
+end))
+
+local function SetStatus(txt, col)
+    StatusLbl.Text = txt
+    StatusLbl.TextColor3 = col or C.Sub
+end
+
+local function UpdateSortStyles()
+    local map = {
+        { btn = SortRandBtn,  id = "random" },
+        { btn = SortShortBtn, id = "short"  },
+        { btn = SortLongBtn,  id = "long"   }
+    }
+    for _, item in ipairs(map) do
+        local on = (sortMode == item.id)
+        item.btn.BackgroundColor3 = on and C.Active or C.Item
+        item.btn.TextColor3 = on and C.Acc or C.Sub
+    end
+end
+
+-- ==========================================
+-- 6. RENDER LIST, CEKLIS, & EKSEKUSI AUTO TYPE
+-- ==========================================
+local RenderList -- forward declaration
+
+local function AutoTypeWord(word)
+    if not alive or isTyping then return end
+    if not currentCategory then return end
+
+    local keyMap, keyCount = BuildKeyMap()
+    if keyCount == 0 or not keyMap["ENTER"] then
+        SetStatus("Keyboard game belum aktif!", C.Bad)
+        return
+    end
+
+    isTyping = true
+    SetStatus("Mengetik: " .. word .. "...", C.Warn)
+
+    local pressedCount = 0
+    local cleanWord = word:lower()
+
+    for i = 1, #cleanWord do
+        if not alive then break end
+        local ch = cleanWord:sub(i, i)
+        local btn = keyMap[ch]
+        if btn then
+            if PressGuiButton(btn) then
+                pressedCount = pressedCount + 1
+            end
+            if TYPE_DELAY > 0 then
+                task.wait(TYPE_DELAY)
+            end
+        end
+    end
+
+    if ENTER_DELAY > 0 then task.wait(ENTER_DELAY) end
+    local enterOk = PressGuiButton(keyMap["ENTER"])
+
+    isTyping = false
+    if not alive then return end
+
+    if pressedCount > 0 and enterOk then
+        if not usedWords[currentCategory] then
+            usedWords[currentCategory] = {}
+        end
+        usedWords[currentCategory][cleanWord] = true
+        SetStatus("✓ " .. word, C.Ok)
+        RenderList(false)
+    else
+        SetStatus("Gagal tekan keyboard (" .. pressedCount .. " huruf)", C.Bad)
+    end
+end
+
+local function EnsureRow(idx)
+    if rowPool[idx] then return rowPool[idx] end
+    local btn = Mk("TextButton", WordScroll, {
+        LayoutOrder = idx,
+        Size = UDim2.new(1, 0, 0, 26),
+        BackgroundColor3 = C.Item,
+        BorderSizePixel = 0,
+        AutoButtonColor = false,
+        Text = ""
+    })
+    Corner(btn, 5)
+
+    local txtLbl = Mk("TextLabel", btn, {
+        Size = UDim2.new(1, -30, 1, 0),
+        Position = UDim2.new(0, 8, 0, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = 11,
+        TextColor3 = C.Txt,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        Text = ""
+    })
+
+    local lenLbl = Mk("TextLabel", btn, {
+        Size = UDim2.new(0, 22, 1, 0),
+        Position = UDim2.new(1, -26, 0, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        TextSize = 9,
+        TextColor3 = C.Sub,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Text = ""
+    })
+
+    btn.MouseEnter:Connect(function()
+        if not isTyping then btn.BackgroundColor3 = C.Hover end
+    end)
+    btn.MouseLeave:Connect(function()
+        local w = shownWords[idx]
+        local usedMap = currentCategory and usedWords[currentCategory]
+        local isUsed = (w and usedMap and usedMap[w:lower()]) == true
+        btn.BackgroundColor3 = isUsed and C.OnBG or C.Item
+    end)
+    btn.MouseButton1Click:Connect(function()
+        local w = shownWords[idx]
+        if w and not isTyping then
+            task.spawn(AutoTypeWord, w)
+        end
+    end)
+
+    rowPool[idx] = { btn = btn, txt = txtLbl, len = lenLbl }
+    return rowPool[idx]
+end
+
+RenderList = function(resetScroll)
+    if not alive then return end
+    local words = currentCategory and WORD_BANK[currentCategory] or nil
+    if not words or #words == 0 then
+        for i = 1, #rowPool do
+            shownWords[i] = nil
+            rowPool[i].btn.Visible = false
+        end
+        CountLbl.Text = "0/0 ✓"
+        return
+    end
+
+    local usedMap = usedWords[currentCategory] or {}
+    local ordered = {}
+
+    if sortMode == "random" then
+        if not shuffledCache[currentCategory] then
+            shuffledCache[currentCategory] = ShuffleCopy(words)
+        end
+        for i = 1, #shuffledCache[currentCategory] do
+            ordered[i] = shuffledCache[currentCategory][i]
+        end
+    else
+        for i = 1, #words do ordered[i] = words[i] end
+        table.sort(ordered, function(a, b)
+            if #a ~= #b then
+                if sortMode == "short" then
+                    return #a < #b
+                else
+                    return #a > #b
+                end
+            end
+            return a:lower() < b:lower()
+        end)
+    end
+
+    -- Yang belum terpakai di atas, yang sudah diceklis turun ke bawah
+    local unchecked, checked = {}, {}
+    for _, w in ipairs(ordered) do
+        if usedMap[w:lower()] then
+            checked[#checked + 1] = w
+        else
+            unchecked[#unchecked + 1] = w
+        end
+    end
+
+    local finalList = {}
+    for _, w in ipairs(unchecked) do finalList[#finalList + 1] = w end
+    for _, w in ipairs(checked) do finalList[#finalList + 1] = w end
+
+    for i, w in ipairs(finalList) do
+        local row = EnsureRow(i)
+        shownWords[i] = w
+        local isUsed = usedMap[w:lower()] == true
+        row.btn.BackgroundColor3 = isUsed and C.OnBG or C.Item
+        row.txt.Text = (isUsed and "✓ " or "") .. w
+        row.txt.TextColor3 = isUsed and C.Ok or C.Txt
+        row.len.Text = tostring(#w)
+        row.btn.Visible = true
+    end
+    for i = #finalList + 1, #rowPool do
+        shownWords[i] = nil
+        rowPool[i].btn.Visible = false
+    end
+
+    CountLbl.Text = string.format("%d/%d ✓", #checked, #finalList)
+    if resetScroll then
+        WordScroll.CanvasPosition = Vector2.zero
+    end
+end
+
+-- ==========================================
+-- 7. DETEKSI KATEGORI DARI TITLE & LOAD GITHUB
+-- ==========================================
+local function CheckTitleCategory()
+    if not alive or not dbLoaded then return end
+    local tObj = GetTitleObj()
+    if not tObj then return end
+
+    local raw = Trim(StripRichText(tObj.Text))
+    local norm = NormCat(raw)
+    local matched = catLookup[norm]
+
+    if matched then
+        if matched ~= currentCategory then
+            currentCategory = matched
+            CatLbl.Text = "Kategori: " .. matched
+            CatLbl.TextColor3 = C.Warn
+            if not isTyping then
+                SetStatus("Siap! Tap kata untuk auto type", C.Acc)
+            end
+            RenderList(true)
+        end
+    elseif not currentCategory and raw ~= "" then
+        CatLbl.Text = "Tunggu: " .. raw
+    end
+end
+
+local function BindTitleWatcher()
+    local tObj = GetTitleObj()
+    if tObj ~= lastTitleObj then
+        if titleConn then
+            pcall(function() titleConn:Disconnect() end)
+            titleConn = nil
+        end
+        lastTitleObj = tObj
+        if tObj then
+            titleConn = tObj:GetPropertyChangedSignal("Text"):Connect(CheckTitleCategory)
+            CheckTitleCategory()
+        end
+    end
+end
+
+local function LoadWordBank()
+    local okGet, body = pcall(function() return game:HttpGet(RAW_URL) end)
+    if not okGet or type(body) ~= "string" or #body < 10 then
+        SetStatus("Gagal download raw GitHub!", C.Bad)
+        return
+    end
+
+    local fn, err = loadstring(body)
+    if not fn then
+        SetStatus("Syntax file GitHub error!", C.Bad)
+        warn("NEHelper loadstring err:", err)
+        return
+    end
+
+    local okRun, data = pcall(fn)
+    if not okRun or type(data) ~= "table" then
+        SetStatus("Format file GitHub bukan return table!", C.Bad)
+        return
+    end
+
+    local cleanData = {}
+    local catCount, wordCount = 0, 0
+    local lookup = {}
+    for k, list in pairs(data) do
+        if type(k) == "string" and type(list) == "table" then
+            local seen = {}
+            local dedup = {}
+            for _, w in ipairs(list) do
+                if type(w) == "string" then
+                    local trimmed = Trim(w)
+                    local low = trimmed:lower()
+                    if low ~= "" and not seen[low] then
+                        seen[low] = true
+                        dedup[#dedup + 1] = trimmed
+                    end
+                end
+            end
+            cleanData[k] = dedup
+            lookup[NormCat(k)] = k
+            catCount = catCount + 1
+            wordCount = wordCount + #dedup
+        end
+    end
+
+    WORD_BANK = cleanData
+    catLookup = lookup
+    dbLoaded = true
+    shuffledCache = {}
+
+    SetStatus(string.format("OK: %d kategori (%d kata)", catCount, wordCount), C.Ok)
+    CheckTitleCategory()
+end
+
+-- ==========================================
+-- 8. EVENT TOMBOL (SORT, RESET, MINIMIZE, CLOSE)
+-- ==========================================
+SortRandBtn.MouseButton1Click:Connect(function()
+    sortMode = "random"
+    if currentCategory and WORD_BANK[currentCategory] then
+        shuffledCache[currentCategory] = ShuffleCopy(WORD_BANK[currentCategory])
+    end
+    UpdateSortStyles()
+    RenderList(true)
+end)
+
+SortShortBtn.MouseButton1Click:Connect(function()
+    sortMode = "short"
+    UpdateSortStyles()
+    RenderList(true)
+end)
+
+SortLongBtn.MouseButton1Click:Connect(function()
+    sortMode = "long"
+    UpdateSortStyles()
+    RenderList(true)
+end)
+
+ResetBtn.MouseButton1Click:Connect(function()
+    if not currentCategory then return end
+    usedWords[currentCategory] = {}
+    SetStatus("Ceklis " .. currentCategory .. " direset", C.Warn)
+    RenderList(true)
+end)
+
+MinBtn.MouseButton1Click:Connect(function()
+    isMin = not isMin
+    if isMin then
+        Body.Visible = false
+        Main.Size = UDim2.new(0, 165, 0, HDR_H)
+        MinBtn.Text = "+"
+    else
+        Main.Size = UDim2.new(0, WIN_W, 0, WIN_H)
+        Body.Visible = true
+        MinBtn.Text = "-"
+    end
+end)
+
+local function Kill()
+    if not alive then return end
+    alive = false
+    if titleConn then pcall(function() titleConn:Disconnect() end) titleConn = nil end
+    for _, c in ipairs(uiConns) do pcall(function() c:Disconnect() end) end
+    table.clear(uiConns)
+    if SG and SG.Parent then SG:Destroy() end
+    env.NEHelperKill = nil
+end
+
+env.NEHelperKill = Kill
+CloseBtn.MouseButton1Click:Connect(Kill)
+
+-- ==========================================
+-- 9. STARTUP
+-- ==========================================
+UpdateSortStyles()
+task.spawn(LoadWordBank)
+
+task.spawn(function()
+    while alive do
+        BindTitleWatcher()
+        if dbLoaded then CheckTitleCategory() end
+        task.wait(0.4)
+    end
+end)
