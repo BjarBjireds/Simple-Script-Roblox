@@ -1,4 +1,4 @@
--- [[ NAME EVERYTHING - HELPER V2 (AUTO ON/OFF + MANUAL TAP + CEKLIS + MINIMIZE) ]] --
+-- [[ NAME EVERYTHING - HELPER V3 (ANTI-STUCK AUTO LOOP + TIMEOUT + CEKLIS + MINIMIZE) ]] --
 -- Path Title   : PlayerGui.CategoryGameUI.Title
 -- Path Keyboard: PlayerGui.CategoryGameUI.Keyboard.Letters.Row1..Row4
 
@@ -17,9 +17,10 @@ end
 -- 1. KONFIGURASI UTAMA
 -- ==========================================
 local RAW_URL         = "https://raw.githubusercontent.com/BjarBjireds/Simple-Script-Roblox/refs/heads/main/Dict%20Name%20Everything.txt"
-local TYPE_DELAY      = 0.025 -- jeda antar huruf (detik); naikkan ke 0.04-0.05 kalau ada huruf kelewat
+local TYPE_DELAY      = 0.03  -- jeda antar huruf (detik); naikkan ke 0.04-0.05 kalau ada huruf kelewat
 local ENTER_DELAY     = 0.05  -- jeda sebelum tekan Enter
-local AUTO_WORD_DELAY = 0.22  -- jeda antar jawaban saat Auto: ON
+local AUTO_WORD_DELAY = 0.25  -- jeda antar jawaban saat Auto: ON
+local SIGNAL_TIMEOUT  = 0.15  -- batas tunggu maksimum per klik tombol keyboard (anti-hang)
 
 local C = {
     BG     = Color3.fromRGB(20, 22, 28),
@@ -49,7 +50,9 @@ local HDR_H = 30
 local alive = true
 local isMin = false
 local isTyping = false
+local typingStartedAt = 0
 local autoMode = false
+local autoGen = 0
 
 local WORD_BANK = {}      -- [CategoryName] = { "word1", ... }
 local catLookup = {}      -- [normalizedKey] = CategoryName
@@ -124,6 +127,24 @@ local function ShuffleCopy(list)
     return out
 end
 
+-- Eksekusi callback di micro-thread terpisah supaya handler game yang yield/error tak membunuh loop
+local function CallWithTimeout(timeout, fn, ...)
+    local args = { ... }
+    local done, ok, res = false, false, nil
+    task.spawn(function()
+        ok, res = pcall(fn, table.unpack(args))
+        done = true
+    end)
+    local t0 = os.clock()
+    while not done and (os.clock() - t0) < timeout do
+        task.wait()
+    end
+    if not done then
+        return true, "TIMEOUT"
+    end
+    return ok, res
+end
+
 -- ==========================================
 -- 4. DETEKSI KEYBOARD & AUTO TYPE
 -- ==========================================
@@ -188,7 +209,6 @@ local function BuildKeyMap()
                         map[nm] = child
                         count = count + 1
                     else
-                        -- Cadangan: baca teks dari Face > Label
                         local face = child:FindFirstChild("Face")
                         local lbl = face and face:FindFirstChild("Label")
                         if lbl and lbl:IsA("TextLabel") then
@@ -212,7 +232,7 @@ local function BuildKeyMap()
     return map, count
 end
 
--- Trigger hanya signal yang benar-benar terhubung (anti huruf dobel)
+-- Trigger signal yang terhubung secara aman & anti-hang
 local function FireSignalSafe(sig, ...)
     local args = { ... }
     if type(getconnections) ~= "function" then return false end
@@ -220,16 +240,33 @@ local function FireSignalSafe(sig, ...)
     if not (ok and type(conns) == "table" and #conns > 0) then
         return false
     end
+
     local firedAny = false
     for _, conn in ipairs(conns) do
-        local fired = false
-        if type(conn.Fire) == "function" then
-            fired = pcall(conn.Fire, conn, table.unpack(args))
+        local called = false
+        local fireOk, fireFn = pcall(function() return conn.Fire end)
+        if fireOk and type(fireFn) == "function" then
+            local cOk, cRes = CallWithTimeout(SIGNAL_TIMEOUT, function()
+                return fireFn(conn, table.unpack(args))
+            end)
+            if cOk or cRes == "TIMEOUT" then
+                called = true
+            end
         end
-        if not fired and type(conn.Function) == "function" then
-            fired = pcall(conn.Function, table.unpack(args))
+
+        if not called then
+            local fnOk, rawFn = pcall(function() return conn.Function end)
+            if fnOk and type(rawFn) == "function" then
+                local cOk, cRes = CallWithTimeout(SIGNAL_TIMEOUT, function()
+                    return rawFn(table.unpack(args))
+                end)
+                if cOk or cRes == "TIMEOUT" then
+                    called = true
+                end
+            end
         end
-        if fired then firedAny = true end
+
+        if called then firedAny = true end
     end
     return firedAny
 end
@@ -261,10 +298,10 @@ local function PressGuiButton(btn)
     end
 
     if type(firesignal) == "function" then
-        local ok = pcall(firesignal, btn.MouseButton1Click)
-        if ok then return true end
-        ok = pcall(firesignal, btn.Activated)
-        if ok then return true end
+        local cOk, cRes = CallWithTimeout(SIGNAL_TIMEOUT, firesignal, btn.MouseButton1Click)
+        if cOk or cRes == "TIMEOUT" then return true end
+        cOk, cRes = CallWithTimeout(SIGNAL_TIMEOUT, firesignal, btn.Activated)
+        if cOk or cRes == "TIMEOUT" then return true end
     end
 
     return false
@@ -305,10 +342,10 @@ Mk("TextLabel", Header, {
     TextSize = 11,
     TextColor3 = C.Txt,
     TextXAlignment = Enum.TextXAlignment.Left,
-    Text = "Name<font color=\"rgb(0,200,255)\">Helper</font> v2"
+    Text = "Name<font color=\"rgb(0,200,255)\">Helper</font> v3"
 })
 
--- Tombol Reset ✓ pindah ke samping nama GUI
+-- Tombol Reset ✓ di samping nama GUI
 local ResetBtn = Mk("TextButton", Header, {
     Size = UDim2.new(0, 52, 0, 18),
     Position = UDim2.new(0, 108, 0.5, -9),
@@ -377,7 +414,6 @@ local Body = Mk("Frame", Main, {
     BackgroundTransparency = 1
 })
 
--- Baris info kategori aktif + Auto ON/OFF tepat di atas tombol Panjang
 local CatLbl = Mk("TextLabel", Body, {
     Size = UDim2.new(2/3, -4, 0, 20),
     Position = UDim2.new(0, 2, 0, 0),
@@ -403,7 +439,6 @@ local AutoBtn = Mk("TextButton", Body, {
 })
 Corner(AutoBtn, 5)
 
--- Baris 3 tombol Sort: Random | Pendek | Panjang
 local SortRow = Mk("Frame", Body, {
     Size = UDim2.new(1, 0, 0, 24),
     Position = UDim2.new(0, 0, 0, 24),
@@ -430,7 +465,6 @@ local SortRandBtn  = MakeSortBtn("Random",  0,   1/3)
 local SortShortBtn = MakeSortBtn("Pendek",  1/3, 1/3)
 local SortLongBtn  = MakeSortBtn("Panjang", 2/3, 1/3)
 
--- Baris status & counter ceklis
 local StatusLbl = Mk("TextLabel", Body, {
     Size = UDim2.new(1, -52, 0, 14),
     Position = UDim2.new(0, 2, 0, 51),
@@ -536,7 +570,6 @@ local function GetOrderedWords(cat)
         end)
     end
 
-    -- Yang belum terpakai di atas, yang sudah diceklis turun ke bawah
     local unchecked, checked = {}, {}
     for _, w in ipairs(ordered) do
         if usedMap[w:lower()] then
@@ -555,7 +588,7 @@ end
 
 local RenderList -- forward declaration
 
-local function AutoTypeWord(word, fromAuto)
+local function AutoTypeWord(word, fromAuto, expectedGen)
     if not alive or isTyping then return false end
     local targetCat = currentCategory
     if not targetCat then return false end
@@ -567,44 +600,54 @@ local function AutoTypeWord(word, fromAuto)
     end
 
     isTyping = true
-    SetStatus((fromAuto and "Auto: " or "Mengetik: ") .. word .. "...", C.Warn)
-
-    local pressedCount = 0
+    typingStartedAt = os.clock()
     local cleanWord = word:lower()
+    local pressedCount = 0
+    local enterOk = false
     local cancelled = false
 
-    for i = 1, #cleanWord do
-        if not alive or (fromAuto and (not autoMode or currentCategory ~= targetCat)) then
+    local okRun, runErr = pcall(function()
+        SetStatus((fromAuto and "Auto: " or "Mengetik: ") .. word .. "...", C.Warn)
+
+        for i = 1, #cleanWord do
+            if not alive or (fromAuto and (not autoMode or autoGen ~= expectedGen or currentCategory ~= targetCat)) then
+                cancelled = true
+                break
+            end
+            local ch = cleanWord:sub(i, i)
+            local btn = keyMap[ch]
+            if btn then
+                if PressGuiButton(btn) then
+                    pressedCount = pressedCount + 1
+                end
+                if TYPE_DELAY > 0 then
+                    task.wait(TYPE_DELAY)
+                end
+            end
+        end
+
+        if not cancelled and alive and (not fromAuto or (autoMode and autoGen == expectedGen and currentCategory == targetCat)) then
+            if ENTER_DELAY > 0 then task.wait(ENTER_DELAY) end
+        else
             cancelled = true
-            break
         end
-        local ch = cleanWord:sub(i, i)
-        local btn = keyMap[ch]
-        if btn then
-            if PressGuiButton(btn) then
-                pressedCount = pressedCount + 1
-            end
-            if TYPE_DELAY > 0 then
-                task.wait(TYPE_DELAY)
-            end
+
+        if not cancelled and alive and (not fromAuto or (autoMode and autoGen == expectedGen and currentCategory == targetCat)) then
+            enterOk = PressGuiButton(keyMap["ENTER"])
+        else
+            cancelled = true
         end
-    end
+    end)
 
-    if not cancelled and alive and (not fromAuto or (autoMode and currentCategory == targetCat)) then
-        if ENTER_DELAY > 0 then task.wait(ENTER_DELAY) end
-    else
-        cancelled = true
-    end
-
-    local enterOk = false
-    if not cancelled and alive and (not fromAuto or (autoMode and currentCategory == targetCat)) then
-        enterOk = PressGuiButton(keyMap["ENTER"])
-    else
-        cancelled = true
-    end
-
+    -- Dijamin selalu balik ke false apapun yang terjadi
     isTyping = false
     if not alive then return false end
+
+    if not okRun then
+        warn("[NameHelper v3 TypeErr]:", runErr)
+        SetStatus("Err: " .. tostring(runErr):sub(1, 32), C.Bad)
+        return false
+    end
 
     if cancelled then
         if fromAuto then
@@ -680,7 +723,7 @@ local function EnsureRow(idx)
     btn.MouseButton1Click:Connect(function()
         local w = shownWords[idx]
         if w and not isTyping then
-            task.spawn(AutoTypeWord, w, false)
+            task.spawn(AutoTypeWord, w, false, autoGen)
         end
     end)
 
@@ -818,7 +861,60 @@ local function LoadWordBank()
 end
 
 -- ==========================================
--- 8. EVENT TOMBOL (SORT, AUTO, RESET, MINIMIZE, CLOSE)
+-- 8. LOOP AUTO TYPE (RESTARTABLE + WATCHDOG)
+-- ==========================================
+local function StartAutoLoop()
+    autoGen = autoGen + 1
+    local myGen = autoGen
+
+    task.spawn(function()
+        while alive and autoMode and autoGen == myGen do
+            local okStep, errStep = xpcall(function()
+                -- Watchdog: kalau isTyping macet > 8 detik, paksa reset
+                if isTyping and (os.clock() - typingStartedAt) > 8 then
+                    isTyping = false
+                    SetStatus("Auto: reset status macet...", C.Warn)
+                end
+
+                if not dbLoaded then
+                    SetStatus("Auto: tunggu database...", C.Warn)
+                    task.wait(0.3)
+                elseif not currentCategory then
+                    SetStatus("Auto: tunggu kategori...", C.Warn)
+                    task.wait(0.25)
+                elseif not IsKeyboardActive() then
+                    SetStatus("Auto: tunggu ronde/keyboard...", C.Warn)
+                    task.wait(0.25)
+                elseif not isTyping then
+                    local unchecked = GetOrderedWords(currentCategory)
+                    if #unchecked == 0 then
+                        SetStatus("Auto: semua jawaban selesai ✓", C.Ok)
+                        task.wait(0.4)
+                    else
+                        local ok = AutoTypeWord(unchecked[1], true, myGen)
+                        if alive and autoMode and autoGen == myGen then
+                            task.wait(ok and AUTO_WORD_DELAY or 0.5)
+                        end
+                    end
+                else
+                    task.wait(0.05)
+                end
+            end, function(e)
+                return tostring(e)
+            end)
+
+            if not okStep then
+                isTyping = false
+                warn("[NameHelper v3 AutoErr]:", errStep)
+                SetStatus("Err: " .. tostring(errStep):sub(1, 32), C.Bad)
+                task.wait(0.6)
+            end
+        end
+    end)
+end
+
+-- ==========================================
+-- 9. EVENT TOMBOL (SORT, AUTO, RESET, MINIMIZE, CLOSE)
 -- ==========================================
 SortRandBtn.MouseButton1Click:Connect(function()
     sortMode = "random"
@@ -846,7 +942,9 @@ AutoBtn.MouseButton1Click:Connect(function()
     UpdateAutoBtn()
     if autoMode then
         SetStatus("Auto ON (" .. sortMode .. ")", C.Ok)
+        StartAutoLoop()
     else
+        autoGen = autoGen + 1
         SetStatus("Auto OFF", C.Sub)
     end
 end)
@@ -877,6 +975,7 @@ local function Kill()
     if not alive then return end
     alive = false
     autoMode = false
+    autoGen = autoGen + 1
     if titleConn then pcall(function() titleConn:Disconnect() end) titleConn = nil end
     for _, c in ipairs(uiConns) do pcall(function() c:Disconnect() end) end
     table.clear(uiConns)
@@ -888,7 +987,7 @@ env.NEHelperKill = Kill
 CloseBtn.MouseButton1Click:Connect(Kill)
 
 -- ==========================================
--- 9. STARTUP & LOOP AUTO TYPE
+-- 10. STARTUP
 -- ==========================================
 UpdateSortStyles()
 UpdateAutoBtn()
@@ -899,37 +998,5 @@ task.spawn(function()
         BindTitleWatcher()
         if dbLoaded then CheckTitleCategory() end
         task.wait(0.4)
-    end
-end)
-
-task.spawn(function()
-    while alive do
-        if autoMode then
-            if not dbLoaded then
-                SetStatus("Auto: tunggu database...", C.Warn)
-                task.wait(0.3)
-            elseif not currentCategory then
-                SetStatus("Auto: tunggu kategori...", C.Warn)
-                task.wait(0.25)
-            elseif not IsKeyboardActive() then
-                SetStatus("Auto: tunggu ronde/keyboard...", C.Warn)
-                task.wait(0.25)
-            elseif not isTyping then
-                local unchecked = GetOrderedWords(currentCategory)
-                if #unchecked == 0 then
-                    SetStatus("Auto: semua jawaban selesai ✓", C.Ok)
-                    task.wait(0.4)
-                else
-                    local ok = AutoTypeWord(unchecked[1], true)
-                    if alive and autoMode then
-                        task.wait(ok and AUTO_WORD_DELAY or 0.5)
-                    end
-                end
-            else
-                task.wait(0.05)
-            end
-        else
-            task.wait(0.15)
-        end
     end
 end)
