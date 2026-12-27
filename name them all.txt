@@ -1,0 +1,969 @@
+-- [[ NAME THEM ALL HELPER V2 (Locked Paths + Smart Submit + GUI V3) ]] --
+-- Locked paths dari dump PlayerGui:
+--   In-Round Cat : RoundUI.Title.Category
+--   Pre-Round Cat: CategoryStripGui.Strip.CategoryLabel
+--   Round Label  : RoundUI.Title.RoundLabel
+--   Answer Box   : RoundUI.Hud.Panel.InputBar.AnswerBox
+--   Enter Button : RoundUI.Hud.Panel.InputBar.Enter
+--   KB Enter     : RoundUI.Keyboard.Keys.Row4.Key_enter
+--   Frozen Guard : RoundUI.Hud.Panel.Frozen
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = nil
+pcall(function() VirtualInputManager = game:GetService("VirtualInputManager") end)
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+-- ====================== CONFIG ======================
+local CONFIG = {
+	GUI_NAME = "NameThemAllHelper_V2",
+	DICT_URL = "https://raw.githubusercontent.com/BjarBjireds/Simple-Script-Roblox/refs/heads/main/dict%20name%20them%20all%20final.txt",
+
+	CAT_INROUND_PATH  = "RoundUI.Title.Category",
+	CAT_PREROUND_PATH = "CategoryStripGui.Strip.CategoryLabel",
+	ROUND_LABEL_PATH  = "RoundUI.Title.RoundLabel",
+	INPUT_PATH        = "RoundUI.Hud.Panel.InputBar.AnswerBox",
+	ENTER_BTN_PATH    = "RoundUI.Hud.Panel.InputBar.Enter",
+	KB_ENTER_PATH     = "RoundUI.Keyboard.Keys.Row4.Key_enter",
+	FROZEN_PATH       = "RoundUI.Hud.Panel.Frozen",
+
+	SPEED_PRESETS = {
+		{ name = "Fast", charDelay = 0.015, wordDelay = 0.25 },
+		{ name = "Med",  charDelay = 0.035, wordDelay = 0.45 },
+		{ name = "Slow", charDelay = 0.065, wordDelay = 0.75 },
+	},
+	DEFAULT_SPEED_IDX = 2,
+	WORD_TIMEOUT = 4.0,
+	SUBMIT_CHECK_WAIT = 0.12,
+
+	BG        = Color3.fromRGB(18, 20, 26),
+	HEADER    = Color3.fromRGB(26, 29, 38),
+	CARD      = Color3.fromRGB(30, 34, 44),
+	CARD_USED = Color3.fromRGB(22, 28, 26),
+	STROKE    = Color3.fromRGB(52, 58, 74),
+	TEXT      = Color3.fromRGB(238, 241, 247),
+	MUTED     = Color3.fromRGB(145, 154, 174),
+	ACCENT    = Color3.fromRGB(64, 165, 255),
+	GREEN     = Color3.fromRGB(46, 204, 113),
+	RED       = Color3.fromRGB(231, 76, 60),
+	YELLOW    = Color3.fromRGB(241, 196, 15),
+}
+
+-- =================== CLEANUP OLD ====================
+local function getGuiParent()
+	local ok, hui = pcall(function() return gethui and gethui() end)
+	if ok and hui then return hui end
+	local ok2, cg = pcall(function() return game:GetService("CoreGui") end)
+	if ok2 and cg and pcall(function() local _ = cg.Name end) then
+		return cg
+	end
+	return PlayerGui
+end
+
+local guiParent = getGuiParent()
+for _, container in ipairs({ guiParent, PlayerGui }) do
+	pcall(function()
+		local old = container:FindFirstChild(CONFIG.GUI_NAME)
+		if old then old:Destroy() end
+	end)
+end
+
+-- ===================== STATE ========================
+local dict, catNames, catLookup = {}, {}, {}
+local dictLoaded = false
+
+local currentCategory = nil
+local lastRawCat = nil
+local lastRoundText = ""
+local lastInMatch = false
+local currentWords = {}
+local usedWords = {}
+
+local sortModes = { "Random", "Pendek", "Panjang" }
+local sortIdx = 1
+local speedIdx = CONFIG.DEFAULT_SPEED_IDX
+local searchQuery = ""
+
+local autoEnabled = false
+local autoGen = 0
+local isMinimized = false
+local pickerOpen = false
+local preferredSubmitIdx = nil
+
+local screenGui, mainFrame, bodyFrame
+local statusLabel, catBtn, countLabel, autoBtn, sortBtn, speedBtn
+local searchBox, listScroll, pickerOverlay, pickerSearch, pickerScroll
+local minBtn, resetBtn
+local wordRowPool, pickerRowPool = {}, {}
+local typeAndSubmitWord
+
+-- ==================== HELPERS =======================
+local function normalizeText(s)
+	if type(s) ~= "string" then return "" end
+	s = s:lower():gsub("<[^>]+>", "")
+	s = s:gsub("['’`]", "") -- "Boys' Names" -> "boys names"
+	s = s:gsub("^%s+", ""):gsub("%s+$", "")
+	s = s:gsub("^category%s*[:%-–—]%s*", "")
+	s = s:gsub("^topic%s*[:%-–—]%s*", "")
+	s = s:gsub("^theme%s*[:%-–—]%s*", "")
+	s = s:gsub("[^a-z0-9 ]+", " "):gsub("%s+", " ")
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function matchCategory(raw)
+	local norm = normalizeText(raw)
+	if norm == "" then return nil end
+	if catLookup[norm] then return catLookup[norm] end
+	if #norm > 3 and norm:sub(-1) == "s" then
+		local sing = norm:sub(1, -2)
+		if catLookup[sing] then return catLookup[sing] end
+	end
+	if catLookup[norm .. "s"] then return catLookup[norm .. "s"] end
+	return nil
+end
+
+local function setStatus(text, color)
+	if statusLabel then
+		statusLabel.Text = text
+		statusLabel.TextColor3 = color or CONFIG.MUTED
+	end
+end
+
+local function resolvePath(root, pathStr)
+	if not pathStr or pathStr == "" then return nil end
+	local cur = root
+	for part in string.gmatch(pathStr, "[^%.]+") do
+		cur = cur and cur:FindFirstChild(part)
+		if not cur then return nil end
+	end
+	return cur
+end
+
+local function isVisiblyShown(inst)
+	if not inst or not inst.Parent then return false end
+	local cur = inst
+	while cur and cur ~= PlayerGui do
+		if cur:IsA("GuiObject") and not cur.Visible then return false end
+		if cur:IsA("ScreenGui") and not cur.Enabled then return false end
+		cur = cur.Parent
+	end
+	return true
+end
+
+local function isFrozen()
+	local frozenFrame = resolvePath(PlayerGui, CONFIG.FROZEN_PATH)
+	return frozenFrame ~= nil and isVisiblyShown(frozenFrame)
+end
+
+local function getGameAnswerBox()
+	local box = resolvePath(PlayerGui, CONFIG.INPUT_PATH)
+	if box and box:IsA("TextBox") and box.Parent then
+		return box
+	end
+	return nil
+end
+
+local function isTypingPhase()
+	local box = getGameAnswerBox()
+	return box ~= nil and isVisiblyShown(box)
+end
+
+local function detectCategory()
+	if not dictLoaded then return nil, nil, nil end
+	local inRoundLbl = resolvePath(PlayerGui, CONFIG.CAT_INROUND_PATH)
+	if inRoundLbl and inRoundLbl:IsA("TextLabel") and isVisiblyShown(inRoundLbl) then
+		local txt = (inRoundLbl.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		if txt ~= "" and txt ~= "..." then
+			return matchCategory(txt), txt, "Detect"
+		end
+	end
+	local preRoundLbl = resolvePath(PlayerGui, CONFIG.CAT_PREROUND_PATH)
+	if preRoundLbl and preRoundLbl:IsA("TextLabel") and isVisiblyShown(preRoundLbl) then
+		local txt = (preRoundLbl.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		if txt ~= "" and txt ~= "..." then
+			return matchCategory(txt), txt, "Preload"
+		end
+	end
+	return nil, nil, nil
+end
+
+local function getUsedMap(cat)
+	if not cat then return {} end
+	if not usedWords[cat] then usedWords[cat] = {} end
+	return usedWords[cat]
+end
+
+local function countUsed(cat)
+	local n = 0
+	for _ in pairs(getUsedMap(cat)) do n += 1 end
+	return n
+end
+
+-- ================= DICT LOADER ======================
+local function loadDictionary()
+	setStatus("Loading dictionary...", CONFIG.YELLOW)
+	local okHttp, raw = pcall(function() return game:HttpGet(CONFIG.DICT_URL) end)
+	if not okHttp or type(raw) ~= "string" or #raw < 10 then
+		setStatus("Gagal download dict!", CONFIG.RED)
+		return false
+	end
+
+	raw = raw:gsub("^\239\187\191", "")
+
+	local fn, compileErr = loadstring(raw)
+	if not fn then
+		setStatus("Format dict bukan Lua table!", CONFIG.RED)
+		warn("[NTA V2] loadstring:", compileErr)
+		return false
+	end
+
+	local okRun, data = pcall(fn)
+	if not okRun or type(data) ~= "table" then
+		setStatus("Gagal parse dict!", CONFIG.RED)
+		warn("[NTA V2] exec:", data)
+		return false
+	end
+
+	dict, catNames, catLookup = {}, {}, {}
+	local totalWords = 0
+	for k, list in pairs(data) do
+		if type(k) == "string" and type(list) == "table" then
+			local cleanList, seen = {}, {}
+			for _, w in ipairs(list) do
+				if type(w) == "string" then
+					local cw = w:gsub("^%s+", ""):gsub("%s+$", "")
+					if cw ~= "" and not seen[cw:lower()] then
+						seen[cw:lower()] = true
+						table.insert(cleanList, cw)
+						totalWords += 1
+					end
+				end
+			end
+			if #cleanList > 0 then
+				dict[k] = cleanList
+				table.insert(catNames, k)
+				catLookup[normalizeText(k)] = k
+			end
+		end
+	end
+
+	table.sort(catNames, function(a, b) return a:lower() < b:lower() end)
+	dictLoaded = (#catNames > 0)
+	if dictLoaded then
+		setStatus(("Ready: %d kat | %d kata"):format(#catNames, totalWords), CONFIG.GREEN)
+	else
+		setStatus("Dict kosong!", CONFIG.RED)
+	end
+	return dictLoaded
+end
+
+-- ================= SORT & POOLING ===================
+local function rebuildWordList()
+	currentWords = {}
+	if not currentCategory or not dict[currentCategory] then return end
+	local q = searchQuery:lower():gsub("^%s+", ""):gsub("%s+$", "")
+	for _, w in ipairs(dict[currentCategory]) do
+		if q == "" or w:lower():find(q, 1, true) then
+			table.insert(currentWords, w)
+		end
+	end
+
+	local mode = sortModes[sortIdx]
+	if mode == "Random" then
+		for i = #currentWords, 2, -1 do
+			local j = math.random(1, i)
+			currentWords[i], currentWords[j] = currentWords[j], currentWords[i]
+		end
+	elseif mode == "Pendek" then
+		table.sort(currentWords, function(a, b)
+			return (#a == #b) and (a < b) or (#a < #b)
+		end)
+	elseif mode == "Panjang" then
+		table.sort(currentWords, function(a, b)
+			return (#a == #b) and (a < b) or (#a > #b)
+		end)
+	end
+end
+
+local function updateCounter()
+	if not currentCategory or not dict[currentCategory] then
+		catBtn.Text = "Pilih / Detect Kategori"
+		countLabel.Text = "0/0"
+		return
+	end
+	catBtn.Text = currentCategory
+	countLabel.Text = ("%d/%d"):format(countUsed(currentCategory), #dict[currentCategory])
+end
+
+local function getOrCreateWordRow(idx)
+	local row = wordRowPool[idx]
+	if row then return row end
+
+	row = Instance.new("TextButton")
+	row.Name = "Row_" .. idx
+	row.Size = UDim2.new(1, -6, 0, 26)
+	row.BackgroundColor3 = CONFIG.CARD
+	row.BorderSizePixel = 0
+	row.Font = Enum.Font.GothamMedium
+	row.TextSize = 12
+	row.TextColor3 = CONFIG.TEXT
+	row.TextXAlignment = Enum.TextXAlignment.Left
+	row.AutoButtonColor = true
+	row.LayoutOrder = idx
+	row.Parent = listScroll
+
+	local pad = Instance.new("UIPadding", row)
+	pad.PaddingLeft = UDim.new(0, 8)
+	pad.PaddingRight = UDim.new(0, 26)
+	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 5)
+
+	local badge = Instance.new("TextLabel")
+	badge.Name = "Badge"
+	badge.Size = UDim2.new(0, 20, 1, 0)
+	badge.Position = UDim2.new(1, 4, 0, 0)
+	badge.BackgroundTransparency = 1
+	badge.Font = Enum.Font.GothamBold
+	badge.TextSize = 12
+	badge.TextColor3 = CONFIG.GREEN
+	badge.TextXAlignment = Enum.TextXAlignment.Right
+	badge.Text = ""
+	badge.Parent = row
+
+	row:SetAttribute("Word", "")
+	row.MouseButton1Click:Connect(function()
+		local w = row:GetAttribute("Word")
+		if not w or w == "" then return end
+		local myGen = autoGen
+		task.spawn(function() typeAndSubmitWord(w, myGen, true) end)
+	end)
+
+	wordRowPool[idx] = row
+	return row
+end
+
+local function refreshWordRows()
+	local usedMap = getUsedMap(currentCategory)
+	for i, w in ipairs(currentWords) do
+		local row = getOrCreateWordRow(i)
+		row.Visible = true
+		row.LayoutOrder = i
+		row:SetAttribute("Word", w)
+		local used = usedMap[w] == true
+		row.Text = w
+		row.BackgroundColor3 = used and CONFIG.CARD_USED or CONFIG.CARD
+		row.TextColor3 = used and CONFIG.MUTED or CONFIG.TEXT
+		row.Badge.Text = used and "✓" or ""
+	end
+	for i = #currentWords + 1, #wordRowPool do
+		wordRowPool[i].Visible = false
+	end
+	updateCounter()
+end
+
+local function setCategory(catName, reason)
+	if not catName or not dict[catName] then return end
+	if currentCategory == catName then return end
+	autoGen += 1
+	currentCategory = catName
+	rebuildWordList()
+	refreshWordRows()
+	setStatus((reason or "Kategori") .. ": " .. catName, CONFIG.ACCENT)
+end
+
+-- ================= PICKER POOLING ===================
+local function getOrCreatePickerRow(idx)
+	local row = pickerRowPool[idx]
+	if row then return row end
+
+	row = Instance.new("TextButton")
+	row.Name = "Cat_" .. idx
+	row.Size = UDim2.new(1, -6, 0, 26)
+	row.BackgroundColor3 = CONFIG.CARD
+	row.BorderSizePixel = 0
+	row.Font = Enum.Font.Gotham
+	row.TextSize = 12
+	row.TextColor3 = CONFIG.TEXT
+	row.TextXAlignment = Enum.TextXAlignment.Left
+	row.LayoutOrder = idx
+	row.ZIndex = 12
+	row.Parent = pickerScroll
+
+	Instance.new("UIPadding", row).PaddingLeft = UDim.new(0, 8)
+	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 5)
+
+	row:SetAttribute("Cat", "")
+	row.MouseButton1Click:Connect(function()
+		local c = row:GetAttribute("Cat")
+		if c and c ~= "" then
+			pickerOpen = false
+			pickerOverlay.Visible = false
+			setCategory(c, "Manual")
+		end
+	end)
+
+	pickerRowPool[idx] = row
+	return row
+end
+
+local function refreshPickerRows()
+	local q = (pickerSearch.Text or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+	local shown = 0
+	for _, c in ipairs(catNames) do
+		if q == "" or c:lower():find(q, 1, true) then
+			shown += 1
+			local row = getOrCreatePickerRow(shown)
+			row.Visible = true
+			row:SetAttribute("Cat", c)
+			row.Text = ("%s (%d)"):format(c, #dict[c])
+			row.BackgroundColor3 = (c == currentCategory) and Color3.fromRGB(36, 58, 86) or CONFIG.CARD
+		end
+	end
+	for i = shown + 1, #pickerRowPool do
+		pickerRowPool[i].Visible = false
+	end
+end
+
+-- ============== SMART SUBMIT HELPERS ================
+local function fireSignalOnce(inst, sigName)
+	if not inst or not inst.Parent then return false end
+	local okSig, sig = pcall(function() return inst[sigName] end)
+	if not okSig or not sig then return false end
+
+	if typeof(getconnections) == "function" then
+		local okConn, conns = pcall(getconnections, sig)
+		if okConn and type(conns) == "table" and #conns > 0 then
+			for _, conn in ipairs(conns) do
+				pcall(function()
+					if conn.Fire then conn:Fire() end
+				end)
+			end
+			return true
+		end
+	end
+
+	if typeof(firesignal) == "function" then
+		local okFire = pcall(firesignal, sig)
+		if okFire then return true end
+	end
+	return false
+end
+
+local submitMethods = {
+	function(_box, _word)
+		return fireSignalOnce(resolvePath(PlayerGui, CONFIG.ENTER_BTN_PATH), "Activated")
+	end,
+	function(_box, _word)
+		return fireSignalOnce(resolvePath(PlayerGui, CONFIG.ENTER_BTN_PATH), "MouseButton1Click")
+	end,
+	function(_box, _word)
+		return fireSignalOnce(resolvePath(PlayerGui, CONFIG.KB_ENTER_PATH), "Activated")
+	end,
+	function(_box, _word)
+		return fireSignalOnce(resolvePath(PlayerGui, CONFIG.KB_ENTER_PATH), "MouseButton1Click")
+	end,
+	function(box, word)
+		return pcall(function()
+			box:CaptureFocus()
+			task.wait(0.03)
+			box.Text = word
+			task.wait(0.03)
+			box:ReleaseFocus(true)
+		end)
+	end,
+	function(_box, _word)
+		if not VirtualInputManager then return false end
+		return pcall(function()
+			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
+			task.wait(0.03)
+			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
+		end)
+	end,
+}
+
+local function trySubmitBox(box, word)
+	local order = {}
+	if preferredSubmitIdx then table.insert(order, preferredSubmitIdx) end
+	for i = 1, #submitMethods do
+		if i ~= preferredSubmitIdx then table.insert(order, i) end
+	end
+
+	for _, idx in ipairs(order) do
+		if not box or not box.Parent then return false end
+		if submitMethods[idx](box, word) then
+			task.wait(CONFIG.SUBMIT_CHECK_WAIT)
+			if not box.Parent or box.Text ~= word then
+				preferredSubmitIdx = idx
+				return true
+			end
+		end
+	end
+	preferredSubmitIdx = nil
+	return false
+end
+
+local function markWordUsed(word)
+	if not currentCategory then return end
+	getUsedMap(currentCategory)[word] = true
+	refreshWordRows()
+end
+
+typeAndSubmitWord = function(word, myGen, isManual)
+	if not word or word == "" then return false end
+	local preset = CONFIG.SPEED_PRESETS[speedIdx]
+	local box = getGameAnswerBox()
+
+	if not box or not isVisiblyShown(box) then
+		if isManual then
+			local copied = pcall(function() if setclipboard then setclipboard(word) end end)
+			markWordUsed(word)
+			setStatus(copied and ("Copied: " .. word) or "Ronde belum mulai!", copied and CONFIG.YELLOW or CONFIG.RED)
+		else
+			setStatus("Menunggu AnswerBox...", CONFIG.YELLOW)
+		end
+		return false
+	end
+
+	local started = os.clock()
+	setStatus("Ketik: " .. word, CONFIG.ACCENT)
+
+	for i = 1, #word do
+		if not isManual and (not autoEnabled or myGen ~= autoGen or isFrozen()) then
+			return false
+		end
+		if os.clock() - started > CONFIG.WORD_TIMEOUT then
+			setStatus("Timeout - skip: " .. word, CONFIG.YELLOW)
+			markWordUsed(word)
+			return false
+		end
+		if not box or not box.Parent or not isVisiblyShown(box) then
+			return false
+		end
+		pcall(function() box.Text = string.sub(word, 1, i) end)
+		task.wait(preset.charDelay)
+	end
+
+	if not isManual and (not autoEnabled or myGen ~= autoGen or isFrozen()) then
+		return false
+	end
+
+	local submitted = trySubmitBox(box, word)
+	markWordUsed(word)
+	if submitted then
+		setStatus("Sent: " .. word, CONFIG.GREEN)
+		return true
+	else
+		pcall(function() if box and box.Parent then box.Text = "" end end)
+		setStatus("Skip/Tolak: " .. word, CONFIG.YELLOW)
+		return false
+	end
+end
+
+local function updateAutoButton()
+	if autoEnabled then
+		autoBtn.Text = "AUTO: ON"
+		autoBtn.BackgroundColor3 = CONFIG.GREEN
+		autoBtn.TextColor3 = Color3.fromRGB(15, 22, 18)
+	else
+		autoBtn.Text = "AUTO: OFF"
+		autoBtn.BackgroundColor3 = CONFIG.RED
+		autoBtn.TextColor3 = CONFIG.TEXT
+	end
+end
+
+local function startAutoLoop()
+	autoGen += 1
+	local myGen = autoGen
+	task.spawn(function()
+		while autoEnabled and myGen == autoGen do
+			if not isTypingPhase() then
+				setStatus(currentCategory and "Siap! Menunggu ronde..." or "Menunggu kategori...", CONFIG.YELLOW)
+				task.wait(0.35)
+				continue
+			end
+
+			if isFrozen() then
+				setStatus("FROZEN! Pause...", CONFIG.ACCENT)
+				task.wait(0.25)
+				continue
+			end
+
+			if not currentCategory then
+				local matched, rawTxt, src = detectCategory()
+				if matched then
+					currentCategory = matched
+					rebuildWordList()
+					refreshWordRows()
+					setStatus(src .. ": " .. matched, CONFIG.ACCENT)
+				else
+					setStatus(rawTxt and ("Kat ga di dict: " .. rawTxt) or "Menunggu kategori...", CONFIG.YELLOW)
+					task.wait(0.45)
+					continue
+				end
+			end
+
+			local usedMap = getUsedMap(currentCategory)
+			local nextWord = nil
+			for _, w in ipairs(currentWords) do
+				if not usedMap[w] then nextWord = w; break end
+			end
+
+			if not nextWord then
+				setStatus("Semua kata kategori habis!", CONFIG.YELLOW)
+				task.wait(0.6)
+				continue
+			end
+
+			local ok = typeAndSubmitWord(nextWord, myGen, false)
+			if not autoEnabled or myGen ~= autoGen then break end
+			task.wait(ok and CONFIG.SPEED_PRESETS[speedIdx].wordDelay or 0.25)
+		end
+	end)
+end
+
+-- =================== BUILD GUI ======================
+screenGui = Instance.new("ScreenGui")
+screenGui.Name = CONFIG.GUI_NAME
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = guiParent
+
+mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.new(0, 260, 0, 356)
+mainFrame.Position = UDim2.new(1, -276, 0.5, -178)
+mainFrame.BackgroundColor3 = CONFIG.BG
+mainFrame.BorderSizePixel = 0
+mainFrame.ClipsDescendants = true
+mainFrame.Parent = screenGui
+Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 10)
+local mainStroke = Instance.new("UIStroke", mainFrame)
+mainStroke.Color = CONFIG.STROKE
+mainStroke.Thickness = 1
+
+local header = Instance.new("Frame")
+header.Name = "Header"
+header.Size = UDim2.new(1, 0, 0, 34)
+header.BackgroundColor3 = CONFIG.HEADER
+header.BorderSizePixel = 0
+header.Parent = mainFrame
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -76, 1, 0)
+title.Position = UDim2.new(0, 10, 0, 0)
+title.BackgroundTransparency = 1
+title.Font = Enum.Font.GothamBold
+title.TextSize = 13
+title.TextColor3 = CONFIG.TEXT
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Text = "Name Them All V2"
+title.Parent = header
+
+resetBtn = Instance.new("TextButton")
+resetBtn.Size = UDim2.new(0, 26, 0, 24)
+resetBtn.Position = UDim2.new(1, -58, 0.5, -12)
+resetBtn.BackgroundColor3 = CONFIG.CARD
+resetBtn.BorderSizePixel = 0
+resetBtn.Font = Enum.Font.GothamBold
+resetBtn.TextSize = 13
+resetBtn.TextColor3 = CONFIG.YELLOW
+resetBtn.Text = "↻"
+resetBtn.Parent = header
+Instance.new("UICorner", resetBtn).CornerRadius = UDim.new(0, 6)
+
+minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.new(0, 26, 0, 24)
+minBtn.Position = UDim2.new(1, -29, 0.5, -12)
+minBtn.BackgroundColor3 = CONFIG.CARD
+minBtn.BorderSizePixel = 0
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 14
+minBtn.TextColor3 = CONFIG.TEXT
+minBtn.Text = "–"
+minBtn.Parent = header
+Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 6)
+
+do
+	local dragging, dragStart, startPos
+	header.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging, dragStart, startPos = true, input.Position, mainFrame.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then dragging = false end
+			end)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if not screenGui.Parent then return end
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - dragStart
+			mainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		end
+	end)
+end
+
+bodyFrame = Instance.new("Frame")
+bodyFrame.Size = UDim2.new(1, 0, 1, -34)
+bodyFrame.Position = UDim2.new(0, 0, 0, 34)
+bodyFrame.BackgroundTransparency = 1
+bodyFrame.Parent = mainFrame
+
+catBtn = Instance.new("TextButton")
+catBtn.Size = UDim2.new(1, -66, 0, 26)
+catBtn.Position = UDim2.new(0, 8, 0, 8)
+catBtn.BackgroundColor3 = CONFIG.CARD
+catBtn.BorderSizePixel = 0
+catBtn.Font = Enum.Font.GothamSemibold
+catBtn.TextSize = 12
+catBtn.TextColor3 = CONFIG.ACCENT
+catBtn.TextTruncate = Enum.TextTruncate.AtEnd
+catBtn.TextXAlignment = Enum.TextXAlignment.Left
+catBtn.Text = "Pilih / Detect Kategori"
+catBtn.Parent = bodyFrame
+Instance.new("UICorner", catBtn).CornerRadius = UDim.new(0, 6)
+do
+	local p = Instance.new("UIPadding", catBtn)
+	p.PaddingLeft, p.PaddingRight = UDim.new(0, 8), UDim.new(0, 6)
+end
+
+countLabel = Instance.new("TextLabel")
+countLabel.Size = UDim2.new(0, 48, 0, 26)
+countLabel.Position = UDim2.new(1, -54, 0, 8)
+countLabel.BackgroundColor3 = CONFIG.CARD
+countLabel.BorderSizePixel = 0
+countLabel.Font = Enum.Font.GothamBold
+countLabel.TextSize = 11
+countLabel.TextColor3 = CONFIG.MUTED
+countLabel.Text = "0/0"
+countLabel.Parent = bodyFrame
+Instance.new("UICorner", countLabel).CornerRadius = UDim.new(0, 6)
+
+autoBtn = Instance.new("TextButton")
+autoBtn.Size = UDim2.new(0.42, -6, 0, 28)
+autoBtn.Position = UDim2.new(0, 8, 0, 40)
+autoBtn.BorderSizePixel = 0
+autoBtn.Font = Enum.Font.GothamBold
+autoBtn.TextSize = 12
+autoBtn.Parent = bodyFrame
+Instance.new("UICorner", autoBtn).CornerRadius = UDim.new(0, 6)
+updateAutoButton()
+
+sortBtn = Instance.new("TextButton")
+sortBtn.Size = UDim2.new(0.36, -6, 0, 28)
+sortBtn.Position = UDim2.new(0.42, 6, 0, 40)
+sortBtn.BackgroundColor3 = CONFIG.CARD
+sortBtn.BorderSizePixel = 0
+sortBtn.Font = Enum.Font.GothamSemibold
+sortBtn.TextSize = 11
+sortBtn.TextColor3 = CONFIG.TEXT
+sortBtn.Text = "Sort: " .. sortModes[sortIdx]
+sortBtn.Parent = bodyFrame
+Instance.new("UICorner", sortBtn).CornerRadius = UDim.new(0, 6)
+
+speedBtn = Instance.new("TextButton")
+speedBtn.Size = UDim2.new(0.22, -6, 0, 28)
+speedBtn.Position = UDim2.new(0.78, 2, 0, 40)
+speedBtn.BackgroundColor3 = CONFIG.CARD
+speedBtn.BorderSizePixel = 0
+speedBtn.Font = Enum.Font.GothamSemibold
+speedBtn.TextSize = 11
+speedBtn.TextColor3 = CONFIG.ACCENT
+speedBtn.Text = CONFIG.SPEED_PRESETS[speedIdx].name
+speedBtn.Parent = bodyFrame
+Instance.new("UICorner", speedBtn).CornerRadius = UDim.new(0, 6)
+
+searchBox = Instance.new("TextBox")
+searchBox.Size = UDim2.new(1, -16, 0, 24)
+searchBox.Position = UDim2.new(0, 8, 0, 74)
+searchBox.BackgroundColor3 = CONFIG.HEADER
+searchBox.BorderSizePixel = 0
+searchBox.ClearTextOnFocus = false
+searchBox.Font = Enum.Font.Gotham
+searchBox.TextSize = 12
+searchBox.PlaceholderText = "Cari kata..."
+searchBox.PlaceholderColor3 = CONFIG.MUTED
+searchBox.TextColor3 = CONFIG.TEXT
+searchBox.TextXAlignment = Enum.TextXAlignment.Left
+searchBox.Text = ""
+searchBox.Parent = bodyFrame
+Instance.new("UICorner", searchBox).CornerRadius = UDim.new(0, 6)
+Instance.new("UIPadding", searchBox).PaddingLeft = UDim.new(0, 8)
+
+listScroll = Instance.new("ScrollingFrame")
+listScroll.Size = UDim2.new(1, -16, 1, -128)
+listScroll.Position = UDim2.new(0, 8, 0, 104)
+listScroll.BackgroundTransparency = 1
+listScroll.BorderSizePixel = 0
+listScroll.ScrollBarThickness = 4
+listScroll.ScrollBarImageColor3 = CONFIG.STROKE
+listScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+listScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+listScroll.Parent = bodyFrame
+
+local listLayout = Instance.new("UIListLayout", listScroll)
+listLayout.Padding = UDim.new(0, 3)
+listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -16, 0, 18)
+statusLabel.Position = UDim2.new(0, 8, 1, -22)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Font = Enum.Font.Gotham
+statusLabel.TextSize = 11
+statusLabel.TextColor3 = CONFIG.MUTED
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.TextTruncate = Enum.TextTruncate.AtEnd
+statusLabel.Text = "Memulai..."
+statusLabel.Parent = bodyFrame
+
+pickerOverlay = Instance.new("Frame")
+pickerOverlay.Size = UDim2.new(1, -16, 1, -46)
+pickerOverlay.Position = UDim2.new(0, 8, 0, 38)
+pickerOverlay.BackgroundColor3 = CONFIG.BG
+pickerOverlay.BorderSizePixel = 0
+pickerOverlay.Visible = false
+pickerOverlay.ZIndex = 10
+pickerOverlay.Parent = bodyFrame
+Instance.new("UICorner", pickerOverlay).CornerRadius = UDim.new(0, 8)
+Instance.new("UIStroke", pickerOverlay).Color = CONFIG.STROKE
+
+pickerSearch = Instance.new("TextBox")
+pickerSearch.Size = UDim2.new(1, -12, 0, 24)
+pickerSearch.Position = UDim2.new(0, 6, 0, 6)
+pickerSearch.BackgroundColor3 = CONFIG.HEADER
+pickerSearch.BorderSizePixel = 0
+pickerSearch.ClearTextOnFocus = false
+pickerSearch.Font = Enum.Font.Gotham
+pickerSearch.TextSize = 12
+pickerSearch.PlaceholderText = "Cari kategori (180)..."
+pickerSearch.PlaceholderColor3 = CONFIG.MUTED
+pickerSearch.TextColor3 = CONFIG.TEXT
+pickerSearch.TextXAlignment = Enum.TextXAlignment.Left
+pickerSearch.Text = ""
+pickerSearch.ZIndex = 11
+pickerSearch.Parent = pickerOverlay
+Instance.new("UICorner", pickerSearch).CornerRadius = UDim.new(0, 6)
+Instance.new("UIPadding", pickerSearch).PaddingLeft = UDim.new(0, 8)
+
+pickerScroll = Instance.new("ScrollingFrame")
+pickerScroll.Size = UDim2.new(1, -12, 1, -42)
+pickerScroll.Position = UDim2.new(0, 6, 0, 36)
+pickerScroll.BackgroundTransparency = 1
+pickerScroll.BorderSizePixel = 0
+pickerScroll.ScrollBarThickness = 4
+pickerScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+pickerScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+pickerScroll.ZIndex = 11
+pickerScroll.Parent = pickerOverlay
+
+local pickerLayout = Instance.new("UIListLayout", pickerScroll)
+pickerLayout.Padding = UDim.new(0, 3)
+pickerLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+-- =================== CONNECTIONS ====================
+minBtn.MouseButton1Click:Connect(function()
+	isMinimized = not isMinimized
+	bodyFrame.Visible = not isMinimized
+	mainFrame.Size = isMinimized and UDim2.new(0, 260, 0, 34) or UDim2.new(0, 260, 0, 356)
+	minBtn.Text = isMinimized and "+" or "–"
+end)
+
+resetBtn.MouseButton1Click:Connect(function()
+	if currentCategory then
+		autoGen += 1
+		usedWords[currentCategory] = {}
+		rebuildWordList()
+		refreshWordRows()
+		setStatus("Reset ceklis: " .. currentCategory, CONFIG.YELLOW)
+		if autoEnabled then startAutoLoop() end
+	end
+end)
+
+autoBtn.MouseButton1Click:Connect(function()
+	autoEnabled = not autoEnabled
+	updateAutoButton()
+	if autoEnabled then
+		startAutoLoop()
+	else
+		autoGen += 1
+		setStatus("Auto dihentikan", CONFIG.MUTED)
+	end
+end)
+
+sortBtn.MouseButton1Click:Connect(function()
+	sortIdx = (sortIdx % #sortModes) + 1
+	sortBtn.Text = "Sort: " .. sortModes[sortIdx]
+	autoGen += 1
+	rebuildWordList()
+	refreshWordRows()
+	if autoEnabled then startAutoLoop() end
+end)
+
+speedBtn.MouseButton1Click:Connect(function()
+	speedIdx = (speedIdx % #CONFIG.SPEED_PRESETS) + 1
+	speedBtn.Text = CONFIG.SPEED_PRESETS[speedIdx].name
+end)
+
+searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+	searchQuery = searchBox.Text or ""
+	rebuildWordList()
+	refreshWordRows()
+end)
+
+catBtn.MouseButton1Click:Connect(function()
+	pickerOpen = not pickerOpen
+	pickerOverlay.Visible = pickerOpen
+	if pickerOpen then refreshPickerRows() end
+end)
+
+pickerSearch:GetPropertyChangedSignal("Text"):Connect(function()
+	refreshPickerRows()
+end)
+
+-- ===================== INIT =========================
+task.spawn(function()
+	loadDictionary()
+	while screenGui.Parent do
+		local inMatch = LocalPlayer:GetAttribute("InMatch") == true
+		if inMatch and not lastInMatch then
+			usedWords = {}
+			lastRoundText = ""
+			if currentCategory then
+				rebuildWordList()
+				refreshWordRows()
+			end
+		end
+		lastInMatch = inMatch
+
+		local rLbl = resolvePath(PlayerGui, CONFIG.ROUND_LABEL_PATH)
+		if rLbl and rLbl:IsA("TextLabel") and isVisiblyShown(rLbl) then
+			local rTxt = rLbl.Text or ""
+			if rTxt ~= "" and rTxt ~= lastRoundText then
+				local isRoundSwitch = (lastRoundText ~= "")
+				lastRoundText = rTxt
+				if isRoundSwitch and currentCategory then
+					usedWords[currentCategory] = {}
+					rebuildWordList()
+					refreshWordRows()
+				end
+			end
+		end
+
+		if dictLoaded then
+			local matched, rawTxt, src = detectCategory()
+			if matched then
+				lastRawCat = rawTxt
+				if matched ~= currentCategory then
+					setCategory(matched, src)
+					if autoEnabled then startAutoLoop() end
+				end
+			elseif rawTxt and rawTxt ~= lastRawCat then
+				lastRawCat = rawTxt
+				setStatus("Kat ga di dict: " .. rawTxt, CONFIG.YELLOW)
+			end
+		end
+		task.wait(0.45)
+	end
+end)
