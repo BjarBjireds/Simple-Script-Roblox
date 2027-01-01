@@ -1,0 +1,1107 @@
+-- Alphabet Wheel Duel Helper (Mobile-Friendly)
+-- Direct require AW.Categories + AW.EasyWords + AW.Rules
+
+local env = (getgenv and getgenv()) or _G
+if env._AWHelperCleanup then
+    pcall(env._AWHelperCleanup)
+end
+
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local UIS = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+local Workspace = game:GetService("Workspace")
+
+local LocalPlayer = Players.LocalPlayer
+local aw = RS:WaitForChild("AW")
+local toClient = aw:WaitForChild("ToClient")
+local fromClient = aw:WaitForChild("FromClient")
+
+local rulesOk, rules = pcall(require, aw:WaitForChild("Rules"))
+if not rulesOk or type(rules) ~= "table" then rules = {} end
+
+local MAX_TYPED = tonumber(rules.MAX_TYPED) or 28
+local WRONG_TRIES = tonumber(rules.WRONG_TRIES) or 5
+local HIDDEN = type(rules.HIDDEN_ANSWERS) == "table" and rules.HIDDEN_ANSWERS or { niger = true, spermwhale = true }
+
+local function norm(s)
+    if type(s) ~= "string" then return "" end
+    if type(rules.normalize) == "function" then
+        local ok, res = pcall(rules.normalize, s)
+        if ok and type(res) == "string" then
+            return string.lower(string.gsub(res, "%s+", ""))
+        end
+    end
+    return string.lower(string.gsub(s, "[^%a]", ""))
+end
+
+-- === UNION-FIND UNTUK SINONIM (KINDS) ===
+local function ufFind(uf, x)
+    if not uf[x] then
+        uf[x] = x
+        return x
+    end
+    local r = x
+    while uf[r] ~= r do
+        r = uf[r]
+    end
+    local curr = x
+    while uf[curr] ~= r do
+        local nextNode = uf[curr]
+        uf[curr] = r
+        curr = nextNode
+    end
+    return r
+end
+
+local function ufUnion(uf, a, b)
+    if a == "" or b == "" then return end
+    local ra = ufFind(uf, a)
+    local rb = ufFind(uf, b)
+    if ra ~= rb then
+        uf[rb] = ra
+    end
+end
+
+-- === BUILD KAMUS DARI AW.EasyWords & AW.Categories ===
+local Dict = {}          -- id -> data
+local AliasToCat = {}    -- lower string -> id
+
+local function ensureCat(id, name, prompt)
+    id = string.lower(tostring(id or ""))
+    if id == "" then return nil end
+    if not Dict[id] then
+        Dict[id] = {
+            id = id,
+            name = tostring(name or id),
+            prompt = tostring(prompt or ""),
+            words = {},
+            byLetter = {},
+            tier = {},
+            seen = {},
+            uf = {},
+        }
+    end
+    local d = Dict[id]
+    if name and name ~= "" then d.name = tostring(name) end
+    if prompt and prompt ~= "" then d.prompt = tostring(prompt) end
+
+    AliasToCat[id] = id
+    AliasToCat[string.lower(d.name)] = id
+    if d.prompt ~= "" then
+        local pl = string.lower(d.prompt)
+        AliasToCat[pl] = id
+        local stripped = string.gsub(pl, "^an?%s+", "")
+        if stripped ~= "" then
+            AliasToCat[stripped] = id
+        end
+    end
+    return d
+end
+
+local function isHidden(w)
+    if HIDDEN[w] then return true end
+    if #w > 2 and string.sub(w, -1) == "s" and HIDDEN[string.sub(w, 1, -2)] then
+        return true
+    end
+    return false
+end
+
+local function addWord(data, raw, tier)
+    if not data or type(raw) ~= "string" then return nil end
+    local w = norm(raw)
+    if #w < 2 or #w > MAX_TYPED or not string.match(w, "^[a-z]+$") then
+        return nil
+    end
+    if isHidden(w) then return nil end
+
+    if not data.seen[w] then
+        data.seen[w] = true
+        data.tier[w] = tier
+        table.insert(data.words, w)
+        local ch = string.sub(w, 1, 1)
+        if not data.byLetter[ch] then data.byLetter[ch] = {} end
+        table.insert(data.byLetter[ch], w)
+    elseif tier < data.tier[w] then
+        data.tier[w] = tier
+    end
+    return w
+end
+
+local function splitSmart(s)
+    local out = {}
+    if string.find(s, "[,\n;]") then
+        for part in string.gmatch(s, "[^,\n;]+") do
+            local trimmed = string.match(part, "^%s*(.-)%s*$")
+            if trimmed and trimmed ~= "" then
+                table.insert(out, trimmed)
+            end
+        end
+    elseif #s > 60 then
+        for tok in string.gmatch(s, "%S+") do
+            table.insert(out, tok)
+        end
+    else
+        local trimmed = string.match(s, "^%s*(.-)%s*$")
+        if trimmed and trimmed ~= "" then
+            table.insert(out, trimmed)
+        end
+    end
+    return out
+end
+
+local function extractWords(val, data, tier, visited)
+    local t = type(val)
+    if t == "string" then
+        for _, p in ipairs(splitSmart(val)) do
+            addWord(data, p, tier)
+        end
+    elseif t == "table" and not visited[val] then
+        visited[val] = true
+        for k, v in pairs(val) do
+            if type(k) == "string" then
+                addWord(data, k, tier)
+            end
+            extractWords(v, data, tier, visited)
+        end
+    end
+end
+
+local function collectNorms(val, data, tier, out, visited)
+    local t = type(val)
+    if t == "string" then
+        for _, p in ipairs(splitSmart(val)) do
+            local w = addWord(data, p, tier)
+            if w then table.insert(out, w) end
+        end
+    elseif t == "table" and not visited[val] then
+        visited[val] = true
+        for k, v in pairs(val) do
+            if type(k) == "string" then
+                local wk = addWord(data, k, tier)
+                if wk then table.insert(out, wk) end
+            end
+            collectNorms(v, data, tier, out, visited)
+        end
+    end
+end
+
+local function extractKinds(val, data, visited)
+    local t = type(val)
+    if t == "string" then
+        for line in string.gmatch(val, "[^\r\n;]+") do
+            local left, right = string.match(line, "^(.-):(.+)$")
+            if left and right then
+                local wl = addWord(data, left, 3)
+                for part in string.gmatch(right, "[^,]+") do
+                    local wr = addWord(data, part, 3)
+                    if wl and wr then ufUnion(data.uf, wl, wr) end
+                end
+            else
+                extractWords(line, data, 3, visited)
+            end
+        end
+    elseif t == "table" and not visited[val] then
+        visited[val] = true
+        for k, v in pairs(val) do
+            if type(k) == "string" then
+                local wk = addWord(data, k, 3)
+                local list = {}
+                collectNorms(v, data, 3, list, {})
+                if wk then
+                    for _, wr in ipairs(list) do
+                        ufUnion(data.uf, wk, wr)
+                    end
+                end
+            elseif type(k) == "number" then
+                if type(v) == "table" then
+                    local list = {}
+                    collectNorms(v, data, 3, list, {})
+                    if #list >= 2 then
+                        local first = list[1]
+                        for i = 2, #list do
+                            ufUnion(data.uf, first, list[i])
+                        end
+                    end
+                elseif type(v) == "string" then
+                    if string.find(v, ":") then
+                        extractKinds(v, data, visited)
+                    else
+                        addWord(data, v, 3)
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- 1. Load AW.EasyWords (tier 1 = kata umum/paling aman)
+local easyMod = aw:FindFirstChild("EasyWords")
+if easyMod and easyMod:IsA("ModuleScript") then
+    local ok, easyTbl = pcall(require, easyMod)
+    if ok and type(easyTbl) == "table" then
+        for catId, wordStr in pairs(easyTbl) do
+            local data = ensureCat(catId, nil, nil)
+            if data then
+                extractWords(wordStr, data, 1, {})
+            end
+        end
+    end
+end
+
+-- 2. Load AW.Categories (words & also = tier 2, kinds = tier 3)
+local catMod = aw:FindFirstChild("Categories")
+if catMod and catMod:IsA("ModuleScript") then
+    local ok, catTbl = pcall(require, catMod)
+    if ok and type(catTbl) == "table" then
+        for _, c in ipairs(catTbl) do
+            if type(c) == "table" and c.id then
+                local data = ensureCat(c.id, c.name, c.prompt)
+                if data then
+                    if c.words ~= nil then extractWords(c.words, data, 2, {}) end
+                    if c.also ~= nil then extractWords(c.also, data, 2, {}) end
+                    if c.kinds ~= nil then extractKinds(c.kinds, data, {}) end
+                end
+            end
+        end
+    end
+end
+
+do
+    local summary = {}
+    for id, d in pairs(Dict) do
+        table.insert(summary, id .. "=" .. tostring(#d.words))
+    end
+    table.sort(summary)
+    print("[AW Helper] Kamus loaded:", table.concat(summary, ", "))
+end
+
+-- === CONFIG & STATE ===
+local SPEED_MODES = { "Natural", "Cepat", "Kilat" }
+local ORDER_MODES = { "Mudah", "Cepat", "Panjang", "Acak" }
+
+local Config = {
+    auto = false,
+    speedIdx = 1,
+    orderIdx = 1,
+    autoBot = false,
+    autoAgain = false,
+    autoBoost = false,
+    minimized = false,
+}
+
+local State = {
+    alive = true,
+    tableModel = nil,
+    snap = nil,
+    mySlot = 0,
+    catId = nil,
+    usedWords = {},
+    usedRoots = {},
+    badWords = {},
+    triedThisTurn = {},
+    randRanks = {},
+    lastSubmitted = nil,
+    turnSeq = 0,
+    submitting = false,
+    submitAt = 0,
+    helpData = nil,
+    lastBotTry = 0,
+    lastAgainTry = 0,
+    lastBoostTry = 0,
+    lastPhase = nil,
+}
+
+local function resetMatchTracking()
+    table.clear(State.usedWords)
+    table.clear(State.usedRoots)
+    table.clear(State.triedThisTurn)
+    State.helpData = nil
+    State.lastSubmitted = nil
+    State.submitting = false
+end
+
+local function resolveCatId(snap)
+    if type(snap) ~= "table" then return State.catId end
+    if type(snap.category) == "string" and snap.category ~= "" then
+        local cl = string.lower(snap.category)
+        if AliasToCat[cl] then return AliasToCat[cl] end
+    end
+    if type(snap.prompt) == "string" and snap.prompt ~= "" then
+        local pl = string.lower(snap.prompt)
+        if AliasToCat[pl] then return AliasToCat[pl] end
+        local stripped = string.gsub(pl, "^an?%s+", "")
+        if AliasToCat[stripped] then return AliasToCat[stripped] end
+        for alias, id in pairs(AliasToCat) do
+            if string.find(pl, alias, 1, true) then
+                return id
+            end
+        end
+    end
+    return State.catId
+end
+
+local function markUsed(raw)
+    local w = norm(raw)
+    if w == "" then return end
+    State.usedWords[w] = true
+    local d = State.catId and Dict[State.catId]
+    if d then
+        if not State.usedRoots[d.id] then State.usedRoots[d.id] = {} end
+        State.usedRoots[d.id][ufFind(d.uf, w)] = true
+    end
+end
+
+local function isUsed(catId, w)
+    if State.usedWords[w] then return true end
+    local d = Dict[catId]
+    local roots = State.usedRoots[catId]
+    if d and roots and d.uf[w] then
+        if roots[ufFind(d.uf, w)] then
+            return true
+        end
+    end
+    return false
+end
+
+local function markBad(catId, raw)
+    local w = norm(raw)
+    if not catId or w == "" then return end
+    if not State.badWords[catId] then State.badWords[catId] = {} end
+    State.badWords[catId][w] = true
+end
+
+local function isBad(catId, w)
+    local b = State.badWords[catId]
+    return b ~= nil and b[w] == true
+end
+
+local function getRemainingTime()
+    local s = State.snap
+    if not s or type(s.deadline) ~= "number" then return 99 end
+    return math.max(0, s.deadline - Workspace:GetServerTimeNow())
+end
+
+local function getCandidates(maxCount, skipTried)
+    local s = State.snap
+    if not s then return {} end
+    local cid = State.catId or resolveCatId(s)
+    local d = cid and Dict[cid]
+    if not d then return {} end
+
+    local allowed = {}
+    if s.any then
+        for _, l in ipairs(s.open or {}) do
+            if type(l) == "string" and #l >= 1 then
+                allowed[string.lower(string.sub(l, 1, 1))] = true
+            end
+        end
+    elseif type(s.letter) == "string" and #s.letter >= 1 then
+        allowed[string.lower(string.sub(s.letter, 1, 1))] = true
+    else
+        return {}
+    end
+
+    local helpPrefix = nil
+    if s.phase == "TURN" and s.turnSlot == State.mySlot and State.helpData and type(State.helpData.letters) == "string" then
+        local hp = norm(State.helpData.letters)
+        if hp ~= "" and allowed[string.sub(hp, 1, 1)] then
+            helpPrefix = hp
+        end
+    end
+
+    local orderMode = ORDER_MODES[Config.orderIdx]
+    local list = {}
+
+    for ch in pairs(allowed) do
+        local bucket = d.byLetter[ch]
+        if bucket then
+            for _, w in ipairs(bucket) do
+                if not isUsed(cid, w) and not isBad(cid, w) and (not skipTried or not State.triedThisTurn[w]) then
+                    if orderMode == "Acak" and not State.randRanks[w] then
+                        State.randRanks[w] = math.random()
+                    end
+                    local matchesHelp = helpPrefix ~= nil and string.sub(w, 1, #helpPrefix) == helpPrefix
+                    table.insert(list, {
+                        w = w,
+                        t = d.tier[w] or 2,
+                        h = matchesHelp and 1 or 0,
+                        r = State.randRanks[w] or 0,
+                    })
+                end
+            end
+        end
+    end
+
+    table.sort(list, function(a, b)
+        if a.h ~= b.h then return a.h > b.h end
+        if orderMode == "Cepat" then
+            if #a.w ~= #b.w then return #a.w < #b.w end
+            if a.t ~= b.t then return a.t < b.t end
+        elseif orderMode == "Panjang" then
+            if #a.w ~= #b.w then return #a.w > #b.w end
+            if a.t ~= b.t then return a.t < b.t end
+        elseif orderMode == "Acak" then
+            if a.r ~= b.r then return a.r < b.r end
+        else -- Mudah
+            if a.t ~= b.t then return a.t < b.t end
+            if #a.w ~= #b.w then return #a.w < #b.w end
+        end
+        return a.w < b.w
+    end)
+
+    local out = {}
+    local n = math.min(#list, maxCount or 5)
+    for i = 1, n do
+        out[i] = list[i]
+    end
+    return out, #list
+end
+
+local function submitWord(word, forceInstant)
+    local s = State.snap
+    if not s or s.phase ~= "TURN" or s.turnSlot ~= State.mySlot then return end
+    local w = norm(word)
+    if #w < 2 or #w > MAX_TYPED then return end
+    if State.submitting and os.clock() - State.submitAt < 3.5 then return end
+
+    local upper = string.upper(w)
+    local mySeq = State.turnSeq
+    State.submitting = true
+    State.submitAt = os.clock()
+    State.lastSubmitted = w
+    State.triedThisTurn[w] = true
+
+    task.spawn(function()
+        local speed = SPEED_MODES[Config.speedIdx]
+        local rem = getRemainingTime()
+        local instant = forceInstant or speed == "Kilat" or rem < 2.4
+
+        local function stillMyTurn()
+            return State.alive
+                and State.turnSeq == mySeq
+                and State.snap ~= nil
+                and State.snap.phase == "TURN"
+                and State.snap.turnSlot == State.mySlot
+        end
+
+        if instant then
+            if not stillMyTurn() then return end
+            fromClient:FireServer("typing", upper)
+            task.wait(0.04)
+            if not stillMyTurn() then return end
+            fromClient:FireServer("submit", upper)
+            return
+        end
+
+        local startWait = speed == "Cepat" and (0.12 + math.random() * 0.12) or (0.32 + math.random() * 0.25)
+        local deadlineWait = os.clock() + startWait
+        while os.clock() < deadlineWait do
+            if not stillMyTurn() then return end
+            if getRemainingTime() < 2.3 then break end
+            task.wait(0.04)
+        end
+
+        local startIdx = (State.snap and State.snap.any) and 1 or 2
+        if startIdx == 2 and stillMyTurn() then
+            fromClient:FireServer("typing", string.sub(upper, 1, 1))
+        end
+
+        for i = startIdx, #upper do
+            if not stillMyTurn() then return end
+            if getRemainingTime() < 2.1 then
+                fromClient:FireServer("typing", upper)
+                break
+            end
+            fromClient:FireServer("typing", string.sub(upper, 1, i))
+            local stepWait = speed == "Cepat" and (0.03 + math.random() * 0.035) or (0.065 + math.random() * 0.055)
+            task.wait(stepWait)
+        end
+
+        if not stillMyTurn() then return end
+        task.wait(speed == "Cepat" and 0.04 or 0.08)
+        if not stillMyTurn() then return end
+        fromClient:FireServer("submit", upper)
+    end)
+end
+
+-- === BUILD GUI (DI LUAR PlayerGui BIAR NGGAK KENA hideOthers) ===
+local guiParent = nil
+if type(gethui) == "function" then
+    local ok, res = pcall(gethui)
+    if ok and typeof(res) == "Instance" then
+        guiParent = res
+    end
+end
+if not guiParent then
+    local ok, res = pcall(function()
+        local f = Instance.new("Folder")
+        f.Parent = CoreGui
+        f:Destroy()
+        return CoreGui
+    end)
+    if ok and typeof(res) == "Instance" then
+        guiParent = res
+    end
+end
+local usingPlayerGui = false
+if not guiParent then
+    guiParent = LocalPlayer:WaitForChild("PlayerGui")
+    usingPlayerGui = true
+end
+
+local sg = Instance.new("ScreenGui")
+sg.Name = "AW_DuelHelper"
+sg.ResetOnSpawn = false
+sg.IgnoreGuiInset = true
+sg.DisplayOrder = 100
+sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+sg.Parent = guiParent
+
+local conns = {}
+if usingPlayerGui then
+    table.insert(conns, sg:GetPropertyChangedSignal("Enabled"):Connect(function()
+        if State.alive and not sg.Enabled then
+            sg.Enabled = true
+        end
+    end))
+end
+
+local function makeCorner(inst, r)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r)
+    c.Parent = inst
+end
+
+local function makeStroke(inst, col, th)
+    local s = Instance.new("UIStroke")
+    s.Color = col
+    s.Thickness = th or 1.2
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    s.Parent = inst
+    return s
+end
+
+-- Minimized floating pill
+local miniBtn = Instance.new("TextButton")
+miniBtn.Name = "Mini"
+miniBtn.Size = UDim2.fromOffset(48, 30)
+miniBtn.Position = UDim2.new(1, -60, 0, 56)
+miniBtn.BackgroundColor3 = Color3.fromRGB(24, 28, 42)
+miniBtn.Text = "AW"
+miniBtn.Font = Enum.Font.GothamBold
+miniBtn.TextSize = 13
+miniBtn.TextColor3 = Color3.fromRGB(255, 214, 70)
+miniBtn.Visible = false
+miniBtn.Parent = sg
+makeCorner(miniBtn, 8)
+makeStroke(miniBtn, Color3.fromRGB(255, 214, 70), 1.5)
+
+-- Main panel
+local panel = Instance.new("Frame")
+panel.Name = "Panel"
+panel.Size = UDim2.fromOffset(232, 298)
+panel.Position = UDim2.new(1, -242, 0, 52)
+panel.BackgroundColor3 = Color3.fromRGB(18, 22, 34)
+panel.BackgroundTransparency = 0.06
+panel.Active = true
+panel.Parent = sg
+makeCorner(panel, 10)
+makeStroke(panel, Color3.fromRGB(64, 78, 114), 1.5)
+
+-- Header
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 28)
+header.BackgroundColor3 = Color3.fromRGB(28, 34, 52)
+header.BorderSizePixel = 0
+header.Parent = panel
+makeCorner(header, 10)
+
+local hdrMask = Instance.new("Frame")
+hdrMask.Size = UDim2.new(1, 0, 0, 10)
+hdrMask.Position = UDim2.new(0, 0, 1, -10)
+hdrMask.BackgroundColor3 = Color3.fromRGB(28, 34, 52)
+hdrMask.BorderSizePixel = 0
+hdrMask.Parent = header
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -62, 1, 0)
+title.Position = UDim2.fromOffset(10, 0)
+title.BackgroundTransparency = 1
+title.Text = "AW Duel Helper"
+title.Font = Enum.Font.GothamBold
+title.TextSize = 12
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.TextColor3 = Color3.fromRGB(255, 218, 88)
+title.Parent = header
+
+local btnMin = Instance.new("TextButton")
+btnMin.Size = UDim2.fromOffset(24, 22)
+btnMin.Position = UDim2.new(1, -52, 0.5, -11)
+btnMin.BackgroundColor3 = Color3.fromRGB(48, 56, 82)
+btnMin.Text = "-"
+btnMin.Font = Enum.Font.GothamBold
+btnMin.TextSize = 14
+btnMin.TextColor3 = Color3.new(1, 1, 1)
+btnMin.Parent = header
+makeCorner(btnMin, 5)
+
+local btnClose = Instance.new("TextButton")
+btnClose.Size = UDim2.fromOffset(24, 22)
+btnClose.Position = UDim2.new(1, -26, 0.5, -11)
+btnClose.BackgroundColor3 = Color3.fromRGB(165, 52, 58)
+btnClose.Text = "x"
+btnClose.Font = Enum.Font.GothamBold
+btnClose.TextSize = 13
+btnClose.TextColor3 = Color3.new(1, 1, 1)
+btnClose.Parent = header
+makeCorner(btnClose, 5)
+
+-- Status box
+local statusBox = Instance.new("Frame")
+statusBox.Size = UDim2.new(1, -14, 0, 38)
+statusBox.Position = UDim2.fromOffset(7, 33)
+statusBox.BackgroundColor3 = Color3.fromRGB(26, 32, 48)
+statusBox.Parent = panel
+makeCorner(statusBox, 6)
+
+local catLabel = Instance.new("TextLabel")
+catLabel.Size = UDim2.new(1, -12, 0, 18)
+catLabel.Position = UDim2.fromOffset(6, 2)
+catLabel.BackgroundTransparency = 1
+catLabel.Text = "Kategori: Menunggu meja..."
+catLabel.Font = Enum.Font.GothamSemibold
+catLabel.TextSize = 11
+catLabel.TextXAlignment = Enum.TextXAlignment.Left
+catLabel.TextColor3 = Color3.fromRGB(220, 230, 255)
+catLabel.Parent = statusBox
+
+local turnLabel = Instance.new("TextLabel")
+turnLabel.Size = UDim2.new(1, -12, 0, 16)
+turnLabel.Position = UDim2.fromOffset(6, 19)
+turnLabel.BackgroundTransparency = 1
+turnLabel.Text = "Status: Standby"
+turnLabel.Font = Enum.Font.GothamBold
+turnLabel.TextSize = 10
+turnLabel.TextXAlignment = Enum.TextXAlignment.Left
+turnLabel.TextColor3 = Color3.fromRGB(150, 168, 206)
+turnLabel.Parent = statusBox
+
+-- Toggle Buttons Helper
+local function makeCtrlBtn(x, y, w, h, txt, bg)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.fromOffset(w, h)
+    b.Position = UDim2.fromOffset(x, y)
+    b.BackgroundColor3 = bg or Color3.fromRGB(40, 48, 70)
+    b.Text = txt
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 10
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.Parent = panel
+    makeCorner(b, 6)
+    return b
+end
+
+local btnAuto  = makeCtrlBtn(7,   76, 106, 24, "AUTO: OFF", Color3.fromRGB(110, 48, 56))
+local btnSpeed = makeCtrlBtn(119, 76, 106, 24, "Speed: Natural")
+local btnOrder = makeCtrlBtn(7,  104, 106, 24, "Urutan: Mudah")
+local btnBot   = makeCtrlBtn(119,104, 106, 24, "Bot: OFF")
+local btnAgain = makeCtrlBtn(7,  132, 106, 22, "Again: OFF")
+local btnBoost = makeCtrlBtn(119,132, 106, 22, "Boost: OFF")
+
+-- Suggestion buttons
+local suggButtons = {}
+local suggWords = {}
+for i = 1, 5 do
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, -14, 0, 24)
+    b.Position = UDim2.fromOffset(7, 159 + (i - 1) * 27)
+    b.BackgroundColor3 = Color3.fromRGB(34, 44, 68)
+    b.Text = "-"
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 11
+    b.TextColor3 = Color3.fromRGB(235, 242, 255)
+    b.TextTruncate = Enum.TextTruncate.AtEnd
+    b.Visible = false
+    b.Parent = panel
+    makeCorner(b, 6)
+    local st = makeStroke(b, Color3.fromRGB(64, 82, 126), 1)
+    suggButtons[i] = { btn = b, stroke = st }
+
+    table.insert(conns, b.Activated:Connect(function()
+        local w = suggWords[i]
+        if w then
+            submitWord(w, true)
+        end
+    end))
+end
+
+local function paintToggle(btn, on, txtOn, txtOff)
+    btn.Text = on and txtOn or txtOff
+    btn.BackgroundColor3 = on and Color3.fromRGB(42, 138, 72) or Color3.fromRGB(54, 62, 86)
+end
+
+local function refreshControls()
+    btnAuto.Text = Config.auto and "AUTO: ON" or "AUTO: OFF"
+    btnAuto.BackgroundColor3 = Config.auto and Color3.fromRGB(42, 148, 76) or Color3.fromRGB(115, 48, 56)
+    btnSpeed.Text = "Speed: " .. SPEED_MODES[Config.speedIdx]
+    btnOrder.Text = "Urutan: " .. ORDER_MODES[Config.orderIdx]
+    paintToggle(btnBot, Config.autoBot, "Bot: ON", "Bot: OFF")
+    paintToggle(btnAgain, Config.autoAgain, "Again: ON", "Again: OFF")
+    paintToggle(btnBoost, Config.autoBoost, "Boost: ON", "Boost: OFF")
+end
+
+local function refreshUI()
+    local s = State.snap
+    if not s then
+        catLabel.Text = "Kategori: Menunggu meja..."
+        turnLabel.Text = "Status: Duduk di meja dulu"
+        turnLabel.TextColor3 = Color3.fromRGB(150, 168, 206)
+        for i = 1, 5 do suggButtons[i].btn.Visible = false end
+        return
+    end
+
+    local cid = State.catId or resolveCatId(s)
+    local d = cid and Dict[cid]
+    local cands, total = getCandidates(5, false)
+
+    if d then
+        catLabel.Text = string.format("%s (%d kata | sisa %d)", d.name, #d.words, total or 0)
+    else
+        catLabel.Text = "Kategori: " .. tostring(s.category or s.prompt or "?")
+    end
+
+    local phase = s.phase
+    if phase == "WAITING" then
+        turnLabel.Text = "Status: Menunggu pemain..."
+        turnLabel.TextColor3 = Color3.fromRGB(180, 200, 240)
+    elseif phase == "TURN" and s.turnSlot == State.mySlot then
+        local modeTxt = s.any and ("ANY (" .. tostring(#(s.open or {})) .. " huruf)") or ("Huruf [" .. tostring(s.letter or "?") .. "]")
+        turnLabel.Text = string.format("GILIRANMU! %s | %.1fs", modeTxt, getRemainingTime())
+        turnLabel.TextColor3 = Color3.fromRGB(110, 245, 110)
+    elseif phase == "TURN" then
+        turnLabel.Text = string.format("Giliran lawan | %.1fs", getRemainingTime())
+        turnLabel.TextColor3 = Color3.fromRGB(255, 204, 88)
+    elseif phase == "SPIN" then
+        turnLabel.Text = "Roda berputar..."
+        turnLabel.TextColor3 = Color3.fromRGB(160, 210, 255)
+    elseif phase == "ENDED" then
+        turnLabel.Text = "Match selesai"
+        turnLabel.TextColor3 = Color3.fromRGB(210, 190, 255)
+    else
+        turnLabel.Text = "Phase: " .. tostring(phase)
+        turnLabel.TextColor3 = Color3.fromRGB(170, 185, 220)
+    end
+
+    for i = 1, 5 do
+        local info = cands[i]
+        local slot = suggButtons[i]
+        if info and (phase == "TURN" or phase == "SPIN") then
+            suggWords[i] = info.w
+            local prefix = info.h == 1 and "★ " or ""
+            slot.btn.Text = string.format("%s%s (%d)", prefix, string.upper(info.w), #info.w)
+            slot.btn.Visible = true
+            if info.h == 1 then
+                slot.btn.BackgroundColor3 = Color3.fromRGB(112, 88, 24)
+                slot.stroke.Color = Color3.fromRGB(255, 218, 70)
+            elseif s.turnSlot == State.mySlot then
+                slot.btn.BackgroundColor3 = Color3.fromRGB(36, 62, 92)
+                slot.stroke.Color = Color3.fromRGB(80, 170, 230)
+            else
+                slot.btn.BackgroundColor3 = Color3.fromRGB(32, 38, 56)
+                slot.stroke.Color = Color3.fromRGB(58, 70, 102)
+            end
+        else
+            suggWords[i] = nil
+            slot.btn.Visible = false
+        end
+    end
+end
+
+local function tryAutoSubmit(skipTried)
+    if not Config.auto then return end
+    local s = State.snap
+    if not s or s.phase ~= "TURN" or s.turnSlot ~= State.mySlot then return end
+    if (s.wrongs or 0) >= WRONG_TRIES then return end
+    if State.submitting then return end
+
+    local cands = getCandidates(1, skipTried)
+    if cands[1] then
+        submitWord(cands[1].w, false)
+    end
+end
+
+-- === KONEKSI TOMBOL UI ===
+table.insert(conns, btnAuto.Activated:Connect(function()
+    Config.auto = not Config.auto
+    refreshControls()
+    if Config.auto then
+        tryAutoSubmit(false)
+    end
+end))
+
+table.insert(conns, btnSpeed.Activated:Connect(function()
+    Config.speedIdx = (Config.speedIdx % #SPEED_MODES) + 1
+    refreshControls()
+end))
+
+table.insert(conns, btnOrder.Activated:Connect(function()
+    Config.orderIdx = (Config.orderIdx % #ORDER_MODES) + 1
+    table.clear(State.randRanks)
+    refreshControls()
+    refreshUI()
+end))
+
+table.insert(conns, btnBot.Activated:Connect(function()
+    Config.autoBot = not Config.autoBot
+    refreshControls()
+end))
+
+table.insert(conns, btnAgain.Activated:Connect(function()
+    Config.autoAgain = not Config.autoAgain
+    refreshControls()
+end))
+
+table.insert(conns, btnBoost.Activated:Connect(function()
+    Config.autoBoost = not Config.autoBoost
+    refreshControls()
+end))
+
+table.insert(conns, btnMin.Activated:Connect(function()
+    Config.minimized = true
+    panel.Visible = false
+    miniBtn.Visible = true
+end))
+
+local function cleanup()
+    State.alive = false
+    State.turnSeq += 1
+    for _, c in ipairs(conns) do
+        pcall(function() c:Disconnect() end)
+    end
+    table.clear(conns)
+    if sg and sg.Parent then
+        sg:Destroy()
+    end
+end
+env._AWHelperCleanup = cleanup
+
+table.insert(conns, btnClose.Activated:Connect(cleanup))
+
+-- === DRAG SUPPORT (TOUCH & MOUSE) ===
+local function attachDrag(handle, target, onTap)
+    local dragging = false
+    local moved = false
+    local dragInput = nil
+    local startPos = nil
+    local startObjPos = nil
+
+    table.insert(conns, handle.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.Touch or inp.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            moved = false
+            dragInput = inp
+            startPos = inp.Position
+            startObjPos = target.Position
+        end
+    end))
+
+    table.insert(conns, UIS.InputChanged:Connect(function(inp)
+        if dragging and (inp == dragInput or inp.UserInputType == Enum.UserInputType.MouseMovement) then
+            local delta = inp.Position - startPos
+            if delta.Magnitude > 6 then
+                moved = true
+            end
+            target.Position = UDim2.new(
+                startObjPos.X.Scale,
+                startObjPos.X.Offset + delta.X,
+                startObjPos.Y.Scale,
+                startObjPos.Y.Offset + delta.Y
+            )
+        end
+    end))
+
+    table.insert(conns, UIS.InputEnded:Connect(function(inp)
+        if dragging and inp == dragInput then
+            dragging = false
+            dragInput = nil
+            if not moved and onTap then
+                onTap()
+            end
+        end
+    end))
+end
+
+attachDrag(header, panel, nil)
+attachDrag(miniBtn, miniBtn, function()
+    Config.minimized = false
+    miniBtn.Visible = false
+    panel.Visible = true
+end)
+
+-- === LISTENER AW.ToClient ===
+table.insert(conns, toClient.OnClientEvent:Connect(function(kind, model, snap, extra)
+    if not State.alive then return end
+    if kind == "again" then return end
+
+    if kind == "outResult" then
+        State.turnSeq += 1
+        State.submitting = false
+        refreshUI()
+        return
+    end
+
+    if type(snap) ~= "table" or type(snap.slots) ~= "table" then return end
+
+    local mySlot = 0
+    for i = 1, #snap.slots do
+        local slot = snap.slots[i]
+        if slot and not slot.bot and slot.userId == LocalPlayer.UserId then
+            mySlot = i
+            break
+        end
+    end
+    if mySlot == 0 then
+        if State.tableModel == model then
+            State.snap = nil
+            State.tableModel = nil
+            State.mySlot = 0
+            State.turnSeq += 1
+            refreshUI()
+        end
+        return
+    end
+
+    local prevPhase = State.lastPhase
+    State.lastPhase = snap.phase
+    State.tableModel = model
+    State.snap = snap
+    State.mySlot = mySlot
+
+    if kind == "category" or kind == "prize"
+        or (prevPhase ~= snap.phase and (snap.phase == "PRIZE" or snap.phase == "CATEGORY" or snap.phase == "WAITING" or snap.phase == "STARTING")) then
+        resetMatchTracking()
+        table.clear(State.randRanks)
+    end
+
+    local newCat = resolveCatId(snap)
+    if newCat then State.catId = newCat end
+
+    if kind == "help" and type(extra) == "table" then
+        State.helpData = (snap.phase == "TURN" and snap.turnSlot == mySlot) and extra or nil
+        refreshUI()
+        if Config.auto and not State.submitting then
+            tryAutoSubmit(false)
+        end
+        return
+    end
+
+    if kind == "spin" then
+        State.turnSeq += 1
+        State.submitting = false
+        State.helpData = nil
+        table.clear(State.triedThisTurn)
+    elseif kind == "turn" then
+        State.turnSeq += 1
+        State.submitting = false
+        State.helpData = nil
+        table.clear(State.triedThisTurn)
+        if snap.turnSlot == mySlot and Config.auto then
+            task.defer(function()
+                tryAutoSubmit(false)
+            end)
+        end
+    elseif kind == "right" and type(extra) == "table" then
+        State.turnSeq += 1
+        State.submitting = false
+        State.helpData = nil
+        if extra.word then markUsed(extra.word) end
+        if extra.means then markUsed(extra.means) end
+    elseif kind == "wrong" and type(extra) == "table" then
+        if extra.slot == mySlot then
+            local mySeq = State.turnSeq
+            local reason = extra.reason
+            if reason == "repeat" then
+                if State.lastSubmitted then markUsed(State.lastSubmitted) end
+                if type(extra.same) == "table" then
+                    if extra.same[1] then markUsed(extra.same[1]) end
+                    if extra.same[2] then markUsed(extra.same[2]) end
+                end
+            elseif reason == "unknown" or reason == "blocked" or reason == "spelling"
+                or reason == "english" or reason == "language" or reason == "tongue" or reason == "double" then
+                if State.lastSubmitted and State.catId then
+                    markBad(State.catId, State.lastSubmitted)
+                end
+            end
+
+            task.delay(0.55, function()
+                if State.alive and State.turnSeq == mySeq and State.snap and State.snap.phase == "TURN" and State.snap.turnSlot == State.mySlot then
+                    State.submitting = false
+                    refreshUI()
+                    if Config.auto and (State.snap.wrongs or 0) < WRONG_TRIES then
+                        tryAutoSubmit(true)
+                    end
+                end
+            end)
+        end
+    elseif kind == "heart" or kind == "ended" then
+        State.turnSeq += 1
+        State.submitting = false
+        State.helpData = nil
+        if kind == "ended" then
+            if Config.autoAgain and State.tableModel and type(extra) == "table"
+                and extra.reason ~= "out" and extra.reason ~= "left" then
+                local tm = State.tableModel
+                State.lastAgainTry = os.clock()
+                task.delay(1.1, function()
+                    if State.alive and Config.autoAgain and State.tableModel == tm then
+                        fromClient:FireServer("again", tm)
+                    end
+                end)
+            end
+        end
+    end
+
+    refreshUI()
+end))
+
+-- === LOOP RINGAN (UPDATE TIMER + AUTO BOT / BOOST) ===
+task.spawn(function()
+    while State.alive do
+        local s = State.snap
+        if s then
+            if State.submitting and os.clock() - State.submitAt > 4.2 then
+                State.submitting = false
+            end
+
+            if s.phase == "TURN" and s.turnSlot == State.mySlot then
+                local rem = getRemainingTime()
+                local modeTxt = s.any and ("ANY (" .. tostring(#(s.open or {})) .. " huruf)") or ("Huruf [" .. tostring(s.letter or "?") .. "]")
+                turnLabel.Text = string.format("GILIRANMU! %s | %.1fs", modeTxt, rem)
+
+                if Config.autoBoost and rem < 2.5 and os.clock() - State.lastBoostTry > 3 then
+                    local boosts = LocalPlayer:GetAttribute("AW_TimeBoosts")
+                    if typeof(boosts) == "number" and boosts > 0 and s.boostTurn ~= s.turnNo then
+                        State.lastBoostTry = os.clock()
+                        fromClient:FireServer("boost")
+                    end
+                end
+            elseif s.phase == "TURN" then
+                turnLabel.Text = string.format("Giliran lawan | %.1fs", getRemainingTime())
+            elseif s.phase == "WAITING" and Config.autoBot and not s.botComing and not s.lobbyUntil then
+                local occupied = 0
+                for i = 1, #s.slots do
+                    if s.slots[i] then occupied += 1 end
+                end
+                if occupied == 1 and os.clock() - State.lastBotTry > 3.5 then
+                    State.lastBotTry = os.clock()
+                    fromClient:FireServer("bot")
+                end
+            end
+        end
+        task.wait(0.2)
+    end
+end)
+
+refreshControls()
+refreshUI()
