@@ -1,5 +1,5 @@
--- Alphabet Wheel Duel Helper (Mobile-Friendly)
--- Direct require AW.Categories + AW.EasyWords + AW.Rules
+-- Alphabet Wheel Duel Helper v2 (Mobile-Friendly / Humanize Type)
+-- Direct require AW.Categories + AW.EasyWords + AW.Rules + Keyboard UI Trigger
 
 local env = (getgenv and getgenv()) or _G
 if env._AWHelperCleanup then
@@ -35,6 +35,41 @@ local function norm(s)
     return string.lower(string.gsub(s, "[^%a]", ""))
 end
 
+-- === DATA QWERTY UNTUK HUMANIZE TIMING & TYPO ===
+local QWERTY_NEAR = {
+    q = "wa",     w = "qeas",    e = "wrsd",    r = "etdf",    t = "ryfg",
+    y = "tugh",   u = "yihj",    i = "uojk",    o = "ipkl",    p = "ol",
+    a = "qwsz",   s = "qweadzx", d = "wersfcx", f = "ertdgcv", g = "rtyfhvb",
+    h = "tyugjbn",j = "yuihknm", k = "uiojlm",  l = "iopk",
+    z = "asx",    x = "zsdc",    c = "xdfv",    v = "cfgb",    b = "vghn",
+    n = "bhjm",   m = "njk",
+}
+
+local QWERTY_POS = {
+    q = {1, 1.0}, w = {1, 2.0}, e = {1, 3.0}, r = {1, 4.0}, t = {1, 5.0},
+    y = {1, 6.0}, u = {1, 7.0}, i = {1, 8.0}, o = {1, 9.0}, p = {1, 10.0},
+    a = {2, 1.3}, s = {2, 2.3}, d = {2, 3.3}, f = {2, 4.3}, g = {2, 5.3},
+    h = {2, 6.3}, j = {2, 7.3}, k = {2, 8.3}, l = {2, 9.3},
+    z = {3, 1.8}, x = {3, 2.8}, c = {3, 3.8}, v = {3, 4.8}, b = {3, 5.8},
+    n = {3, 6.8}, m = {3, 7.8},
+}
+
+local function keyDist(a, b)
+    local pa = QWERTY_POS[string.lower(a or "")]
+    local pb = QWERTY_POS[string.lower(b or "")]
+    if not pa or not pb then return 2 end
+    local dr = pa[1] - pb[1]
+    local dc = pa[2] - pb[2]
+    return math.sqrt(dr * dr + dc * dc)
+end
+
+local function pickWrongNeighbor(ch)
+    local pool = QWERTY_NEAR[string.lower(ch or "")]
+    if not pool or #pool == 0 then return nil end
+    local idx = math.random(1, #pool)
+    return string.upper(string.sub(pool, idx, idx))
+end
+
 -- === UNION-FIND UNTUK SINONIM (KINDS) ===
 local function ufFind(uf, x)
     if not uf[x] then
@@ -64,8 +99,8 @@ local function ufUnion(uf, a, b)
 end
 
 -- === BUILD KAMUS DARI AW.EasyWords & AW.Categories ===
-local Dict = {}          -- id -> data
-local AliasToCat = {}    -- lower string -> id
+local Dict = {}
+local AliasToCat = {}
 
 local function ensureCat(id, name, prompt)
     id = string.lower(tostring(id or ""))
@@ -235,7 +270,7 @@ local function extractKinds(val, data, visited)
     end
 end
 
--- 1. Load AW.EasyWords (tier 1 = kata umum/paling aman)
+-- 1. Load AW.EasyWords (tier 1)
 local easyMod = aw:FindFirstChild("EasyWords")
 if easyMod and easyMod:IsA("ModuleScript") then
     local ok, easyTbl = pcall(require, easyMod)
@@ -276,17 +311,209 @@ do
     print("[AW Helper] Kamus loaded:", table.concat(summary, ", "))
 end
 
+-- === KEYBOARD UI TRIGGER (PlayerGui.AW_Match.Keyboard) ===
+local kbCache = { kb = nil, keys = {}, scannedAt = 0, diagDone = false }
+
+local function scanKeyboard()
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    if not pg then return nil end
+    local awMatch = pg:FindFirstChild("AW_Match")
+    if not awMatch then return nil end
+    local kb = awMatch:FindFirstChild("Keyboard")
+    if not kb then return nil end
+
+    if kbCache.kb == kb and next(kbCache.keys) ~= nil and (os.clock() - kbCache.scannedAt < 2) then
+        return kbCache.keys
+    end
+
+    local keys = {}
+    local count = 0
+    for _, inst in ipairs(kb:GetDescendants()) do
+        local keyId = string.match(inst.Name, "^Key_([A-Z]+)$")
+        if keyId and not keys[keyId] then
+            local parent = inst.Parent
+            local nested = false
+            while parent and parent ~= kb do
+                if string.match(parent.Name, "^Key_[A-Z]+$") then
+                    nested = true
+                    break
+                end
+                parent = parent.Parent
+            end
+            if not nested then
+                keys[keyId] = inst
+                count += 1
+            end
+        end
+    end
+
+    kbCache.kb = kb
+    kbCache.keys = keys
+    kbCache.scannedAt = os.clock()
+
+    if count > 0 and not kbCache.diagDone then
+        kbCache.diagDone = true
+        local sample = keys["A"] or keys["ENTER"]
+        local info = "none"
+        if sample then
+            info = sample.ClassName
+            if type(getconnections) == "function" then
+                local found = {}
+                local cands = { sample }
+                local face = sample:FindFirstChild("Face")
+                if face then table.insert(cands, face) end
+                for _, desc in ipairs(sample:GetDescendants()) do
+                    if desc:IsA("GuiButton") then table.insert(cands, desc) end
+                end
+                for _, target in ipairs(cands) do
+                    local prefix = (target == sample) and "" or (target.Name .. ".")
+                    for _, sigName in ipairs({ "Activated", "MouseButton1Click", "MouseButton1Down", "InputBegan" }) do
+                        local ok, list = pcall(function() return getconnections(target[sigName]) end)
+                        if ok and type(list) == "table" and #list > 0 then
+                            table.insert(found, prefix .. sigName .. "(" .. #list .. ")")
+                        end
+                    end
+                end
+                info = info .. " | " .. (#found > 0 and table.concat(found, ",") or "no-conn")
+            elseif type(firesignal) == "function" then
+                info = info .. " | firesignal-only"
+            else
+                info = info .. " | no-signal-api"
+            end
+        end
+        print(string.format("[AW Helper] Keyboard: %d keys | sample=%s", count, info))
+    end
+
+    return count > 0 and keys or nil
+end
+
+local function makeFakeInput(obj, state)
+    local pos = Vector3.new(0, 0, 0)
+    pcall(function()
+        local ap = obj.AbsolutePosition
+        local az = obj.AbsoluteSize
+        pos = Vector3.new(ap.X + az.X * 0.5, ap.Y + az.Y * 0.5, 0)
+    end)
+    return {
+        UserInputType = Enum.UserInputType.MouseButton1,
+        UserInputState = state,
+        Position = pos,
+        Delta = Vector3.new(0, 0, 0),
+        KeyCode = Enum.KeyCode.Unknown,
+    }
+end
+
+local function fireClickSignal(target, sigName)
+    if type(firesignal) == "function" then
+        local ok = pcall(function()
+            firesignal(target[sigName])
+        end)
+        if ok then return true end
+    end
+    if type(getconnections) == "function" then
+        local ok, list = pcall(function() return getconnections(target[sigName]) end)
+        if ok and type(list) == "table" and #list > 0 then
+            local fired = false
+            for _, conn in ipairs(list) do
+                if conn.Enabled ~= false then
+                    if pcall(function() conn:Fire() end) then
+                        fired = true
+                    end
+                end
+            end
+            return fired
+        end
+    end
+    return false
+end
+
+local function pressKey(keyId)
+    local keys = scanKeyboard()
+    local keyObj = keys and keys[keyId]
+    if not keyObj then return false, "missing" end
+
+    local cands = { keyObj }
+    local face = keyObj:FindFirstChild("Face")
+    if face then table.insert(cands, face) end
+    for _, desc in ipairs(keyObj:GetDescendants()) do
+        if desc:IsA("GuiButton") then
+            table.insert(cands, desc)
+        end
+    end
+
+    -- 1. Prioritas: sinyal klik resmi (Activated -> MouseButton1Click -> MouseButton1Down)
+    if type(getconnections) == "function" then
+        for _, sigName in ipairs({ "Activated", "MouseButton1Click", "MouseButton1Down" }) do
+            for _, target in ipairs(cands) do
+                local ok, list = pcall(function() return getconnections(target[sigName]) end)
+                if ok and type(list) == "table" and #list > 0 then
+                    if fireClickSignal(target, sigName) then
+                        return true, sigName
+                    end
+                end
+            end
+        end
+
+        -- 2. Jika pakai Frame + InputBegan
+        for _, target in ipairs(cands) do
+            local ok, list = pcall(function() return getconnections(target.InputBegan) end)
+            if ok and type(list) == "table" and #list > 0 then
+                local fakeBegin = makeFakeInput(target, Enum.UserInputState.Begin)
+                local fired = false
+                for _, conn in ipairs(list) do
+                    if conn.Enabled ~= false then
+                        if pcall(function() conn:Fire(fakeBegin) end) then
+                            fired = true
+                        end
+                    end
+                end
+                if fired then
+                    task.delay(0.04 + math.random() * 0.04, function()
+                        local eok, elist = pcall(function() return getconnections(target.InputEnded) end)
+                        if eok and type(elist) == "table" and #elist > 0 then
+                            local fakeEnd = makeFakeInput(target, Enum.UserInputState.End)
+                            for _, conn in ipairs(elist) do
+                                if conn.Enabled ~= false then
+                                    pcall(function() conn:Fire(fakeEnd) end)
+                                end
+                            end
+                        end
+                    end)
+                    return true, "InputBegan"
+                end
+            end
+        end
+    end
+
+    -- 3. Executor tanpa getconnections tapi punya firesignal
+    if type(firesignal) == "function" then
+        for _, target in ipairs(cands) do
+            if target:IsA("GuiButton") then
+                if pcall(function() firesignal(target.Activated) end) then
+                    return true, "firesignal.Activated"
+                end
+            end
+        end
+    end
+
+    return false, "no-handler"
+end
+
 -- === CONFIG & STATE ===
 local SPEED_MODES = { "Natural", "Cepat", "Kilat" }
 local ORDER_MODES = { "Mudah", "Cepat", "Panjang", "Acak" }
+local VIA_MODES = { "Key+Auto", "Remote" }
 
 local Config = {
     auto = false,
     speedIdx = 1,
     orderIdx = 1,
+    viaIdx = 1,
+    typo = true,
     autoBot = false,
     autoAgain = false,
     autoBoost = false,
+    featuresOpen = false,
     minimized = false,
 }
 
@@ -303,13 +530,16 @@ local State = {
     randRanks = {},
     lastSubmitted = nil,
     turnSeq = 0,
+    lastRespAt = 0,
     submitting = false,
+    activeTyping = false,
     submitAt = 0,
     helpData = nil,
     lastBotTry = 0,
     lastAgainTry = 0,
     lastBoostTry = 0,
     lastPhase = nil,
+    lastSuggCount = 0,
 }
 
 local function resetMatchTracking()
@@ -458,70 +688,235 @@ local function getCandidates(maxCount, skipTried)
     return out, #list
 end
 
+local function humanCharDelay(prevCh, nextCh, speed, idx, rem)
+    if rem < 2.2 then return 0.02 end
+    if rem < 3.8 then return 0.04 + math.random() * 0.02 end
+
+    local d
+    if speed == "Cepat" then
+        d = 0.055 + math.random() * 0.065
+        if prevCh and prevCh == nextCh then
+            d = d * 0.65
+        elseif prevCh and keyDist(prevCh, nextCh) > 3.5 then
+            d = d + 0.015 + math.random() * 0.025
+        end
+    else -- Natural
+        d = 0.11 + math.random() * 0.13
+        if prevCh and prevCh == nextCh then
+            d = d * 0.62
+        elseif prevCh and keyDist(prevCh, nextCh) > 3.5 then
+            d = d + 0.03 + math.random() * 0.045
+        end
+        if idx >= 3 and math.random() < 0.16 then
+            d = d + 0.12 + math.random() * 0.20
+        end
+    end
+    return d
+end
+
 local function submitWord(word, forceInstant)
     local s = State.snap
     if not s or s.phase ~= "TURN" or s.turnSlot ~= State.mySlot then return end
     local w = norm(word)
     if #w < 2 or #w > MAX_TYPED then return end
-    if State.submitting and os.clock() - State.submitAt < 3.5 then return end
+    if State.submitting and (State.activeTyping or os.clock() - State.submitAt < 3.5) then return end
 
     local upper = string.upper(w)
     local mySeq = State.turnSeq
     State.submitting = true
+    State.activeTyping = true
     State.submitAt = os.clock()
     State.lastSubmitted = w
     State.triedThisTurn[w] = true
 
+    local function stillMyTurn()
+        return State.alive
+            and State.turnSeq == mySeq
+            and State.snap ~= nil
+            and State.snap.phase == "TURN"
+            and State.snap.turnSlot == State.mySlot
+    end
+
+    local function smartWait(sec)
+        local untilT = os.clock() + sec
+        while os.clock() < untilT do
+            if not stillMyTurn() then return false end
+            if getRemainingTime() < 2.0 then return true end
+            task.wait(math.min(0.035, math.max(0.01, untilT - os.clock())))
+        end
+        return stillMyTurn()
+    end
+
     task.spawn(function()
-        local speed = SPEED_MODES[Config.speedIdx]
-        local rem = getRemainingTime()
-        local instant = forceInstant or speed == "Kilat" or rem < 2.4
+        local ok, err = pcall(function()
+            local speed = SPEED_MODES[Config.speedIdx]
+            local instant = forceInstant or speed == "Kilat" or getRemainingTime() < 2.3
 
-        local function stillMyTurn()
-            return State.alive
-                and State.turnSeq == mySeq
-                and State.snap ~= nil
-                and State.snap.phase == "TURN"
-                and State.snap.turnSlot == State.mySlot
-        end
-
-        if instant then
-            if not stillMyTurn() then return end
-            fromClient:FireServer("typing", upper)
-            task.wait(0.04)
-            if not stillMyTurn() then return end
-            fromClient:FireServer("submit", upper)
-            return
-        end
-
-        local startWait = speed == "Cepat" and (0.12 + math.random() * 0.12) or (0.32 + math.random() * 0.25)
-        local deadlineWait = os.clock() + startWait
-        while os.clock() < deadlineWait do
-            if not stillMyTurn() then return end
-            if getRemainingTime() < 2.3 then break end
-            task.wait(0.04)
-        end
-
-        local startIdx = (State.snap and State.snap.any) and 1 or 2
-        if startIdx == 2 and stillMyTurn() then
-            fromClient:FireServer("typing", string.sub(upper, 1, 1))
-        end
-
-        for i = startIdx, #upper do
-            if not stillMyTurn() then return end
-            if getRemainingTime() < 2.1 then
+            if instant then
+                if not stillMyTurn() then return end
                 fromClient:FireServer("typing", upper)
-                break
+                task.wait(0.04)
+                if not stillMyTurn() then return end
+                fromClient:FireServer("submit", upper)
+                State.submitAt = os.clock()
+                return
             end
-            fromClient:FireServer("typing", string.sub(upper, 1, i))
-            local stepWait = speed == "Cepat" and (0.03 + math.random() * 0.035) or (0.065 + math.random() * 0.055)
-            task.wait(stepWait)
-        end
 
-        if not stillMyTurn() then return end
-        task.wait(speed == "Cepat" and 0.04 or 0.08)
-        if not stillMyTurn() then return end
-        fromClient:FireServer("submit", upper)
+            local startIdx = (State.snap and State.snap.any) and 1 or 2
+            local toTypeLen = #upper - startIdx + 1
+
+            -- Jeda mikir manusiawi (dikurangin otomatis kalau sisa waktu mepet)
+            local thinkWait
+            if speed == "Cepat" then
+                thinkWait = 0.45 + math.random() * 0.55
+            else
+                thinkWait = 1.05 + math.random() * 1.15
+                if State.snap and State.snap.any then thinkWait += 0.15 end
+                thinkWait += math.min(0.55, #upper * 0.03)
+            end
+            local avgPerKey = speed == "Cepat" and 0.09 or 0.18
+            local estType = toTypeLen * avgPerKey + (Config.typo and 0.55 or 0)
+            local maxThink = getRemainingTime() - estType - 2.3
+            if maxThink < 0.15 then maxThink = 0.15 end
+            thinkWait = math.min(thinkWait, maxThink)
+
+            if not smartWait(thinkWait) then return end
+
+            -- Tentukan mode input: Key+Auto atau Remote
+            local useKey = (VIA_MODES[Config.viaIdx] == "Key+Auto") and (scanKeyboard() ~= nil)
+            local buf = (startIdx == 2) and string.sub(upper, 1, 1) or ""
+            local keyEverWorked = false
+
+            -- Siapkan peluang typo + backspace (maksimal 1x per kata, bukan huruf pertama)
+            local doTypo = Config.typo and toTypeLen >= 3 and getRemainingTime() > 6.5 and (math.random() < 0.28)
+            local typoIdx = nil
+            if doTypo then
+                local minIdx = math.max(startIdx, 2)
+                typoIdx = math.random(minIdx, #upper)
+            end
+
+            local function emitChar(ch, isBack)
+                if not stillMyTurn() then return false end
+                State.submitAt = os.clock()
+
+                if useKey then
+                    local okKey, reason = pressKey(isBack and "BACK" or ch)
+                    if okKey then
+                        keyEverWorked = true
+                        if isBack then
+                            if #buf > (startIdx - 1) then buf = string.sub(buf, 1, -2) end
+                        else
+                            buf = buf .. ch
+                        end
+                        return true
+                    else
+                        if not keyEverWorked then
+                            print("[AW Helper] Switch ke Remote humanize (" .. tostring(reason) .. ")")
+                        end
+                        useKey = false
+                    end
+                end
+
+                if isBack then
+                    if #buf > (startIdx - 1) then buf = string.sub(buf, 1, -2) end
+                else
+                    buf = buf .. ch
+                end
+                fromClient:FireServer("typing", buf)
+                return true
+            end
+
+            -- Jika mode Remote dan huruf pertama sudah tetap (bukan ANY), sinkronkan buffer awal
+            if not useKey and startIdx == 2 and stillMyTurn() then
+                fromClient:FireServer("typing", buf)
+            end
+
+            local prevCh = (startIdx == 2) and string.sub(upper, 1, 1) or nil
+
+            for i = startIdx, #upper do
+                if not stillMyTurn() then return end
+                local ch = string.sub(upper, i, i)
+                local rem = getRemainingTime()
+
+                if rem < 1.8 then
+                    fromClient:FireServer("typing", upper)
+                    task.wait(0.03)
+                    if stillMyTurn() then
+                        fromClient:FireServer("submit", upper)
+                    end
+                    return
+                end
+
+                -- Simulasi salah pencet huruf sebelah + backspace
+                if typoIdx == i and rem > 4.5 then
+                    local wrongCh = pickWrongNeighbor(ch)
+                    if wrongCh and wrongCh ~= ch then
+                        emitChar(wrongCh, false)
+                        local realize = speed == "Cepat" and (0.12 + math.random() * 0.12) or (0.22 + math.random() * 0.24)
+                        if not smartWait(realize) then return end
+                        emitChar(nil, true)
+                        local recover = speed == "Cepat" and (0.07 + math.random() * 0.08) or (0.13 + math.random() * 0.14)
+                        if not smartWait(recover) then return end
+                        prevCh = nil
+                    end
+                end
+
+                emitChar(ch, false)
+
+                if i < #upper then
+                    local delayNext = humanCharDelay(prevCh, ch, speed, i - startIdx + 1, getRemainingTime())
+                    if not smartWait(delayNext) then return end
+                end
+                prevCh = ch
+            end
+
+            if not stillMyTurn() then return end
+            -- Jeda singkat sebelum pencet ENTER
+            local preEnter = speed == "Cepat" and (0.10 + math.random() * 0.12) or (0.20 + math.random() * 0.28)
+            if getRemainingTime() > 2.6 then
+                if not smartWait(preEnter) then return end
+            end
+            if not stillMyTurn() then return end
+
+            local ackBefore = State.lastRespAt
+            State.submitAt = os.clock()
+
+            if useKey then
+                local okEnter = pressKey("ENTER")
+                if okEnter then
+                    -- Safety net: kalau 0.9s belum ada respon right/wrong dari server, submit lewat remote
+                    local waitUntil = os.clock() + 0.9
+                    while os.clock() < waitUntil do
+                        if not stillMyTurn() or State.lastRespAt > ackBefore then
+                            return
+                        end
+                        if getRemainingTime() < 2.0 then break end
+                        task.wait(0.05)
+                    end
+                    if stillMyTurn() and State.lastRespAt == ackBefore then
+                        print("[AW Helper] Key_ENTER belum direspon -> fallback submit remote")
+                        fromClient:FireServer("typing", upper)
+                        task.wait(0.04)
+                        if stillMyTurn() then
+                            fromClient:FireServer("submit", upper)
+                        end
+                    end
+                    return
+                end
+            end
+
+            fromClient:FireServer("typing", upper)
+            task.wait(0.03)
+            if stillMyTurn() then
+                fromClient:FireServer("submit", upper)
+            end
+        end)
+
+        State.activeTyping = false
+        if not ok then
+            warn("[AW Helper] Typing error:", err)
+            State.submitting = false
+        end
     end)
 end
 
@@ -598,9 +993,12 @@ makeCorner(miniBtn, 8)
 makeStroke(miniBtn, Color3.fromRGB(255, 214, 70), 1.5)
 
 -- Main panel
+local PANEL_WIDTH = 232
+local FEATURES_HEIGHT = 147
+
 local panel = Instance.new("Frame")
 panel.Name = "Panel"
-panel.Size = UDim2.fromOffset(232, 298)
+panel.Size = UDim2.fromOffset(PANEL_WIDTH, 64)
 panel.Position = UDim2.new(1, -242, 0, 52)
 panel.BackgroundColor3 = Color3.fromRGB(18, 22, 34)
 panel.BackgroundTransparency = 0.06
@@ -657,12 +1055,34 @@ btnClose.TextColor3 = Color3.new(1, 1, 1)
 btnClose.Parent = header
 makeCorner(btnClose, 5)
 
--- Status box
+-- Dropdown toggle ("↓ all fitur ↓" / "↑ all fitur ↑")
+local btnDrop = Instance.new("TextButton")
+btnDrop.Size = UDim2.new(1, -14, 0, 24)
+btnDrop.Position = UDim2.fromOffset(7, 33)
+btnDrop.BackgroundColor3 = Color3.fromRGB(30, 38, 58)
+btnDrop.Text = "↓ all fitur ↓"
+btnDrop.Font = Enum.Font.GothamBold
+btnDrop.TextSize = 11
+btnDrop.TextColor3 = Color3.fromRGB(230, 238, 255)
+btnDrop.Parent = panel
+makeCorner(btnDrop, 6)
+local dropStroke = makeStroke(btnDrop, Color3.fromRGB(68, 84, 124), 1.2)
+
+-- Collapsible features container
+local featuresFrame = Instance.new("Frame")
+featuresFrame.Name = "Features"
+featuresFrame.Size = UDim2.new(1, -14, 0, FEATURES_HEIGHT)
+featuresFrame.Position = UDim2.fromOffset(7, 62)
+featuresFrame.BackgroundTransparency = 1
+featuresFrame.Visible = false
+featuresFrame.Parent = panel
+
+-- Status box inside dropdown
 local statusBox = Instance.new("Frame")
-statusBox.Size = UDim2.new(1, -14, 0, 38)
-statusBox.Position = UDim2.fromOffset(7, 33)
+statusBox.Size = UDim2.new(1, 0, 0, 38)
+statusBox.Position = UDim2.fromOffset(0, 0)
 statusBox.BackgroundColor3 = Color3.fromRGB(26, 32, 48)
-statusBox.Parent = panel
+statusBox.Parent = featuresFrame
 makeCorner(statusBox, 6)
 
 local catLabel = Instance.new("TextLabel")
@@ -680,14 +1100,13 @@ local turnLabel = Instance.new("TextLabel")
 turnLabel.Size = UDim2.new(1, -12, 0, 16)
 turnLabel.Position = UDim2.fromOffset(6, 19)
 turnLabel.BackgroundTransparency = 1
-turnLabel.Text = "Status: Standby"
+turnLabel.Text = "Status: Duduk di meja dulu"
 turnLabel.Font = Enum.Font.GothamBold
 turnLabel.TextSize = 10
 turnLabel.TextXAlignment = Enum.TextXAlignment.Left
 turnLabel.TextColor3 = Color3.fromRGB(150, 168, 206)
 turnLabel.Parent = statusBox
 
--- Toggle Buttons Helper
 local function makeCtrlBtn(x, y, w, h, txt, bg)
     local b = Instance.new("TextButton")
     b.Size = UDim2.fromOffset(w, h)
@@ -697,25 +1116,35 @@ local function makeCtrlBtn(x, y, w, h, txt, bg)
     b.Font = Enum.Font.GothamBold
     b.TextSize = 10
     b.TextColor3 = Color3.new(1, 1, 1)
-    b.Parent = panel
+    b.Parent = featuresFrame
     makeCorner(b, 6)
     return b
 end
 
-local btnAuto  = makeCtrlBtn(7,   76, 106, 24, "AUTO: OFF", Color3.fromRGB(110, 48, 56))
-local btnSpeed = makeCtrlBtn(119, 76, 106, 24, "Speed: Natural")
-local btnOrder = makeCtrlBtn(7,  104, 106, 24, "Urutan: Mudah")
-local btnBot   = makeCtrlBtn(119,104, 106, 24, "Bot: OFF")
-local btnAgain = makeCtrlBtn(7,  132, 106, 22, "Again: OFF")
-local btnBoost = makeCtrlBtn(119,132, 106, 22, "Boost: OFF")
+local btnAuto  = makeCtrlBtn(0,   43, 106, 24, "AUTO: OFF", Color3.fromRGB(110, 48, 56))
+local btnSpeed = makeCtrlBtn(112, 43, 106, 24, "Speed: Natural")
+local btnOrder = makeCtrlBtn(0,   71, 106, 24, "Urutan: Mudah")
+local btnBot   = makeCtrlBtn(112, 71, 106, 24, "Bot: OFF")
+local btnAgain = makeCtrlBtn(0,   99, 106, 22, "Again: OFF")
+local btnBoost = makeCtrlBtn(112, 99, 106, 22, "Boost: OFF")
+local btnTypo  = makeCtrlBtn(0,  125, 106, 22, "Typo: ON", Color3.fromRGB(42, 138, 72))
+local btnVia   = makeCtrlBtn(112,125, 106, 22, "Via: Key+Auto")
 
--- Suggestion buttons
+-- Suggestions container
+local suggFrame = Instance.new("Frame")
+suggFrame.Name = "Suggestions"
+suggFrame.Size = UDim2.new(1, -14, 0, 0)
+suggFrame.Position = UDim2.fromOffset(7, 62)
+suggFrame.BackgroundTransparency = 1
+suggFrame.Visible = false
+suggFrame.Parent = panel
+
 local suggButtons = {}
 local suggWords = {}
 for i = 1, 5 do
     local b = Instance.new("TextButton")
-    b.Size = UDim2.new(1, -14, 0, 24)
-    b.Position = UDim2.fromOffset(7, 159 + (i - 1) * 27)
+    b.Size = UDim2.new(1, 0, 0, 24)
+    b.Position = UDim2.fromOffset(0, (i - 1) * 27)
     b.BackgroundColor3 = Color3.fromRGB(34, 44, 68)
     b.Text = "-"
     b.Font = Enum.Font.GothamBold
@@ -723,7 +1152,7 @@ for i = 1, 5 do
     b.TextColor3 = Color3.fromRGB(235, 242, 255)
     b.TextTruncate = Enum.TextTruncate.AtEnd
     b.Visible = false
-    b.Parent = panel
+    b.Parent = suggFrame
     makeCorner(b, 6)
     local st = makeStroke(b, Color3.fromRGB(64, 82, 126), 1)
     suggButtons[i] = { btn = b, stroke = st }
@@ -736,6 +1165,40 @@ for i = 1, 5 do
     end))
 end
 
+local function updateLayout(suggCount)
+    if suggCount ~= nil then
+        State.lastSuggCount = suggCount
+    else
+        suggCount = State.lastSuggCount
+    end
+
+    local y = 33
+    btnDrop.Position = UDim2.fromOffset(7, y)
+    btnDrop.Text = Config.featuresOpen and "↑ all fitur ↑" or "↓ all fitur ↓"
+    btnDrop.TextColor3 = Config.auto and Color3.fromRGB(130, 255, 155) or Color3.fromRGB(230, 238, 255)
+    dropStroke.Color = Config.auto and Color3.fromRGB(66, 200, 108) or Color3.fromRGB(68, 84, 124)
+    y += 24 + 5
+
+    featuresFrame.Visible = Config.featuresOpen
+    if Config.featuresOpen then
+        featuresFrame.Position = UDim2.fromOffset(7, y)
+        y += FEATURES_HEIGHT + 5
+    end
+
+    suggFrame.Position = UDim2.fromOffset(7, y)
+    if suggCount > 0 then
+        local sh = suggCount * 24 + (suggCount - 1) * 3
+        suggFrame.Size = UDim2.new(1, -14, 0, sh)
+        suggFrame.Visible = true
+        y += sh + 7
+    else
+        suggFrame.Visible = false
+        y += 2
+    end
+
+    panel.Size = UDim2.fromOffset(PANEL_WIDTH, y)
+end
+
 local function paintToggle(btn, on, txtOn, txtOff)
     btn.Text = on and txtOn or txtOff
     btn.BackgroundColor3 = on and Color3.fromRGB(42, 138, 72) or Color3.fromRGB(54, 62, 86)
@@ -746,9 +1209,12 @@ local function refreshControls()
     btnAuto.BackgroundColor3 = Config.auto and Color3.fromRGB(42, 148, 76) or Color3.fromRGB(115, 48, 56)
     btnSpeed.Text = "Speed: " .. SPEED_MODES[Config.speedIdx]
     btnOrder.Text = "Urutan: " .. ORDER_MODES[Config.orderIdx]
+    btnVia.Text = "Via: " .. VIA_MODES[Config.viaIdx]
+    paintToggle(btnTypo, Config.typo, "Typo: ON", "Typo: OFF")
     paintToggle(btnBot, Config.autoBot, "Bot: ON", "Bot: OFF")
     paintToggle(btnAgain, Config.autoAgain, "Again: ON", "Again: OFF")
     paintToggle(btnBoost, Config.autoBoost, "Boost: ON", "Boost: OFF")
+    updateLayout(nil)
 end
 
 local function refreshUI()
@@ -757,7 +1223,11 @@ local function refreshUI()
         catLabel.Text = "Kategori: Menunggu meja..."
         turnLabel.Text = "Status: Duduk di meja dulu"
         turnLabel.TextColor3 = Color3.fromRGB(150, 168, 206)
-        for i = 1, 5 do suggButtons[i].btn.Visible = false end
+        for i = 1, 5 do
+            suggWords[i] = nil
+            suggButtons[i].btn.Visible = false
+        end
+        updateLayout(0)
         return
     end
 
@@ -793,10 +1263,12 @@ local function refreshUI()
         turnLabel.TextColor3 = Color3.fromRGB(170, 185, 220)
     end
 
+    local visCount = 0
     for i = 1, 5 do
         local info = cands[i]
         local slot = suggButtons[i]
         if info and (phase == "TURN" or phase == "SPIN") then
+            visCount += 1
             suggWords[i] = info.w
             local prefix = info.h == 1 and "★ " or ""
             slot.btn.Text = string.format("%s%s (%d)", prefix, string.upper(info.w), #info.w)
@@ -816,6 +1288,7 @@ local function refreshUI()
             slot.btn.Visible = false
         end
     end
+    updateLayout(visCount)
 end
 
 local function tryAutoSubmit(skipTried)
@@ -832,6 +1305,11 @@ local function tryAutoSubmit(skipTried)
 end
 
 -- === KONEKSI TOMBOL UI ===
+table.insert(conns, btnDrop.Activated:Connect(function()
+    Config.featuresOpen = not Config.featuresOpen
+    updateLayout(nil)
+end))
+
 table.insert(conns, btnAuto.Activated:Connect(function()
     Config.auto = not Config.auto
     refreshControls()
@@ -850,6 +1328,16 @@ table.insert(conns, btnOrder.Activated:Connect(function()
     table.clear(State.randRanks)
     refreshControls()
     refreshUI()
+end))
+
+table.insert(conns, btnVia.Activated:Connect(function()
+    Config.viaIdx = (Config.viaIdx % #VIA_MODES) + 1
+    refreshControls()
+end))
+
+table.insert(conns, btnTypo.Activated:Connect(function()
+    Config.typo = not Config.typo
+    refreshControls()
 end))
 
 table.insert(conns, btnBot.Activated:Connect(function()
@@ -946,6 +1434,7 @@ table.insert(conns, toClient.OnClientEvent:Connect(function(kind, model, snap, e
 
     if kind == "outResult" then
         State.turnSeq += 1
+        State.lastRespAt = os.clock()
         State.submitting = false
         refreshUI()
         return
@@ -998,11 +1487,13 @@ table.insert(conns, toClient.OnClientEvent:Connect(function(kind, model, snap, e
 
     if kind == "spin" then
         State.turnSeq += 1
+        State.lastRespAt = os.clock()
         State.submitting = false
         State.helpData = nil
         table.clear(State.triedThisTurn)
     elseif kind == "turn" then
         State.turnSeq += 1
+        State.lastRespAt = os.clock()
         State.submitting = false
         State.helpData = nil
         table.clear(State.triedThisTurn)
@@ -1013,12 +1504,14 @@ table.insert(conns, toClient.OnClientEvent:Connect(function(kind, model, snap, e
         end
     elseif kind == "right" and type(extra) == "table" then
         State.turnSeq += 1
+        State.lastRespAt = os.clock()
         State.submitting = false
         State.helpData = nil
         if extra.word then markUsed(extra.word) end
         if extra.means then markUsed(extra.means) end
     elseif kind == "wrong" and type(extra) == "table" then
         if extra.slot == mySlot then
+            State.lastRespAt = os.clock()
             local mySeq = State.turnSeq
             local reason = extra.reason
             if reason == "repeat" then
@@ -1046,6 +1539,7 @@ table.insert(conns, toClient.OnClientEvent:Connect(function(kind, model, snap, e
         end
     elseif kind == "heart" or kind == "ended" then
         State.turnSeq += 1
+        State.lastRespAt = os.clock()
         State.submitting = false
         State.helpData = nil
         if kind == "ended" then
@@ -1070,8 +1564,11 @@ task.spawn(function()
     while State.alive do
         local s = State.snap
         if s then
-            if State.submitting and os.clock() - State.submitAt > 4.2 then
-                State.submitting = false
+            if State.submitting then
+                if (not State.activeTyping and os.clock() - State.submitAt > 3.5)
+                    or (os.clock() - State.submitAt > 14) then
+                    State.submitting = false
+                end
             end
 
             if s.phase == "TURN" and s.turnSlot == State.mySlot then
